@@ -1,3 +1,5 @@
+//Yet to understand this page
+
 import React, { useState, useEffect } from 'react';
 import {
   View,

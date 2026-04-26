@@ -1,0 +1,39 @@
+{
+  "project_info": {
+    "project_number": "552322279435",
+    "project_id": "orangeelixers",
+    "storage_bucket": "orangeelixers.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:552322279435:android:7f54102230efb07f7dbf0e",
+        "android_client_info": {
+          "package_name": "com.orangeelixers.app"
+        }
+      },
+      "oauth_client": [
+        {
+          "client_id": "552322279435-didgl90mst4vst2k960petlbnqsgiujv.apps.googleusercontent.com",
+          "client_type": 3
+        }
+      ],
+      "api_key": [
+        {
+          "current_key": "AIzaSyBG07PZYy9plvcfVXAYREqih2VIkZccIJw"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": [
+            {
+              "client_id": "552322279435-didgl90mst4vst2k960petlbnqsgiujv.apps.googleusercontent.com",
+              "client_type": 3
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

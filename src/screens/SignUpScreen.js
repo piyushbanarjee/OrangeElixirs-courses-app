@@ -70,8 +70,7 @@ export default function SignUpScreen({ navigation }) {
         ) : (
           <TouchableOpacity
             style={styles.googleButton}
-            onPress={() => promptAsync()}
-            disabled={!request}
+            onPress={() => navigation.replace('PinSetup')}
           >
             <Text style={styles.googleLogo}>G</Text>
             <Text style={styles.googleButtonText}>Continue with Google</Text>

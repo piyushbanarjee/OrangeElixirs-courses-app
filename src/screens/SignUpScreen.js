@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState } from 'react';
 import {
   View,
   Text,
@@ -7,34 +7,26 @@ import {
   ActivityIndicator,
   Alert,
 } from 'react-native';
-import * as Google from 'expo-auth-session/providers/google';
-import * as WebBrowser from 'expo-web-browser';
+import { GoogleSignin } from '@react-native-google-signin/google-signin';
 import { GoogleAuthProvider, signInWithCredential } from 'firebase/auth';
 import { doc, setDoc, getDoc } from 'firebase/firestore';
 import { auth, db } from '../config/firebase';
 import { colors } from '../theme/colors';
 
-WebBrowser.maybeCompleteAuthSession();
+GoogleSignin.configure({
+  webClientId: '552322279435-didgl90mst4vst2k960petlbnqsgiujv.apps.googleusercontent.com',
+});
 
 export default function SignUpScreen({ navigation }) {
   const [loading, setLoading] = useState(false);
 
-  const [request, response, promptAsync] = Google.useIdTokenAuthRequest({
-    clientId: '552322279435-didgl90mst4vst2k960petlbnqsgiujv.apps.googleusercontent.com',
-  });
-
-  useEffect(() => {
-    if (response?.type === 'success') {
-      const { id_token } = response.params;
-      handleFirebaseSignIn(id_token);
-    }
-  }, [response]);
-
-  const handleFirebaseSignIn = async (idToken) => {
+  const handleGoogleSignIn = async () => {
     try {
       setLoading(true);
-      const credential = GoogleAuthProvider.credential(idToken);
-      const userCredential = await signInWithCredential(auth, credential);
+      await GoogleSignin.hasPlayServices();
+      const userInfo = await GoogleSignin.signIn();
+      const googleCredential = GoogleAuthProvider.credential(userInfo.data.idToken);
+      const userCredential = await signInWithCredential(auth, googleCredential);
       const user = userCredential.user;
 
       const userDoc = await getDoc(doc(db, 'users', user.uid));
@@ -48,7 +40,7 @@ export default function SignUpScreen({ navigation }) {
         });
       }
 
-      navigation.replace('Main');
+      navigation.replace('PinSetup');
     } catch (error) {
       Alert.alert('Sign In Failed', error.message);
     } finally {
@@ -70,7 +62,7 @@ export default function SignUpScreen({ navigation }) {
         ) : (
           <TouchableOpacity
             style={styles.googleButton}
-            onPress={() => navigation.replace('PinSetup')}
+            onPress={handleGoogleSignIn}
           >
             <Text style={styles.googleLogo}>G</Text>
             <Text style={styles.googleButtonText}>Continue with Google</Text>

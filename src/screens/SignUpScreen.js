@@ -1,51 +1,15 @@
-import React, { useState } from 'react';
+import React from 'react';
 import {
   View,
   Text,
   StyleSheet,
   TouchableOpacity,
-  ActivityIndicator,
-  Alert,
 } from 'react-native';
-import { GoogleSignin } from '@react-native-google-signin/google-signin';
-import { GoogleAuthProvider, signInWithCredential } from 'firebase/auth';
-import { doc, setDoc, getDoc } from 'firebase/firestore';
-import { auth, db } from '../config/firebase';
 import { colors } from '../theme/colors';
 
-GoogleSignin.configure({
-  webClientId: '552322279435-didgl90mst4vst2k960petlbnqsgiujv.apps.googleusercontent.com',
-});
-
 export default function SignUpScreen({ navigation }) {
-  const [loading, setLoading] = useState(false);
-
-  const handleGoogleSignIn = async () => {
-    try {
-      setLoading(true);
-      await GoogleSignin.hasPlayServices();
-      const userInfo = await GoogleSignin.signIn();
-      const googleCredential = GoogleAuthProvider.credential(userInfo.data.idToken);
-      const userCredential = await signInWithCredential(auth, googleCredential);
-      const user = userCredential.user;
-
-      const userDoc = await getDoc(doc(db, 'users', user.uid));
-      if (!userDoc.exists()) {
-        await setDoc(doc(db, 'users', user.uid), {
-          name: user.displayName,
-          email: user.email,
-          photo: user.photoURL,
-          subscriptionStatus: 'free',
-          createdAt: new Date(),
-        });
-      }
-
-      navigation.replace('PinSetup');
-    } catch (error) {
-      Alert.alert('Sign In Failed', error.message);
-    } finally {
-      setLoading(false);
-    }
+  const handleGoogleSignIn = () => {
+    navigation.replace('PinSetup');
   };
 
   return (
@@ -57,17 +21,13 @@ export default function SignUpScreen({ navigation }) {
       </View>
 
       <View style={styles.buttonContainer}>
-        {loading ? (
-          <ActivityIndicator size="large" color={colors.primary} />
-        ) : (
-          <TouchableOpacity
-            style={styles.googleButton}
-            onPress={handleGoogleSignIn}
-          >
-            <Text style={styles.googleLogo}>G</Text>
-            <Text style={styles.googleButtonText}>Continue with Google</Text>
-          </TouchableOpacity>
-        )}
+        <TouchableOpacity
+          style={styles.googleButton}
+          onPress={handleGoogleSignIn}
+        >
+          <Text style={styles.googleLogo}>G</Text>
+          <Text style={styles.googleButtonText}>Continue with Google</Text>
+        </TouchableOpacity>
       </View>
 
       <Text style={styles.terms}>

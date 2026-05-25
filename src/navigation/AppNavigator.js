@@ -14,7 +14,9 @@ import CoursesScreen from '../screens/CoursesScreen';
 import ProfileScreen from '../screens/ProfileScreen';
 import PinSetupScreen from '../screens/PinSetupScreen';
 import PinLoginScreen from '../screens/PinLoginScreen';
-import CoursePlayerScreen from '../screens/CoursePlayerScreen'
+import CoursePlayerScreen from '../screens/CoursePlayerScreen';
+import AdminDashboardScreen from '../screens/AdminDashboardScreen';
+import CourseManagerScreen from '../screens/CourseManagerScreen';
 import {colors} from '../theme/colors';
 
 
@@ -62,6 +64,8 @@ export default function AppNavigator(){
                 <Stack.Screen name="PinSetup" component={PinSetupScreen} />
                 <Stack.Screen name="PinLogin" component={PinLoginScreen} />
                 <Stack.Screen name="CoursePlayer" component={CoursePlayerScreen} />
+                <Stack.Screen name="AdminDashboard" component={AdminDashboardScreen} />
+                <Stack.Screen name="CourseManager" component={CourseManagerScreen} />
             </Stack.Navigator>
         </NavigationContainer>
     );

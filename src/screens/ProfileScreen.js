@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useState, useCallback } from 'react';
 import {
   View,
   Text,
@@ -6,15 +6,44 @@ import {
   TouchableOpacity,
   SafeAreaView,
   Alert,
+  Image,
 } from 'react-native';
+import { useFocusEffect } from '@react-navigation/native';
+import AsyncStorage from '@react-native-async-storage/async-storage';
+import { auth } from '../config/firebase';
+import { signOut } from 'firebase/auth';
 import { colors } from '../theme/colors';
 
 export default function ProfileScreen({ navigation }) {
+  const currentUser = auth.currentUser;
+  const [isSubscribed, setIsSubscribed] = useState(false);
+
+  useFocusEffect(
+    useCallback(() => {
+      let isActive = true;
+      const getStatus = async () => {
+        try {
+          const status = await AsyncStorage.getItem('user_subscribed');
+          if (isActive) {
+            setIsSubscribed(status === 'true');
+          }
+        } catch (error) {
+          console.error('Profile subscription read error:', error);
+        }
+      };
+      getStatus();
+      return () => {
+        isActive = false;
+      };
+    }, [])
+  );
+
   const user = {
-    name: 'Alex Sharma',
-    email: 'alex@gmail.com',
-    plan: 'Free Plan',
-    renewDate: null,
+    name: currentUser?.displayName || 'Active Student',
+    email: currentUser?.email || 'student@orangeelixers.com',
+    photoURL: currentUser?.photoURL || null,
+    plan: isSubscribed ? 'Premium Subscriber' : 'Free Plan',
+    renewDate: isSubscribed ? 'June 15, 2026' : null,
   };
 
   const handleLogout = () => {
@@ -26,7 +55,15 @@ export default function ProfileScreen({ navigation }) {
         {
           text: 'Logout',
           style: 'destructive',
-          onPress: () => navigation.replace('SignUp'),
+          onPress: async () => {
+            try {
+              await signOut(auth);
+              navigation.replace('SignUp');
+            } catch (error) {
+              console.error('Logout error:', error);
+              navigation.replace('SignUp');
+            }
+          },
         },
       ]
     );
@@ -35,6 +72,7 @@ export default function ProfileScreen({ navigation }) {
   const settings = [
     { label: 'Change PIN', icon: '🔑', onPress: () => navigation.navigate('PinSetup') },
     { label: 'Notifications', icon: '🔔', onPress: () => {} },
+    { label: 'Admin Portal', icon: '⚙️', onPress: () => navigation.navigate('AdminDashboard') },
   ];
 
   return (
@@ -42,13 +80,17 @@ export default function ProfileScreen({ navigation }) {
 
       {/* Avatar */}
       <View style={styles.avatarContainer}>
-        <View style={styles.avatar}>
-          <Text style={styles.avatarText}>
-            {user.name[0]}
-          </Text>
-        </View>
+        {user.photoURL ? (
+          <Image source={{ uri: user.photoURL }} style={styles.avatarImage} />
+        ) : (
+          <View style={styles.avatar}>
+            <Text style={styles.avatarText}>
+              {user.name[0]?.toUpperCase()}
+            </Text>
+          </View>
+        )}
         <Text style={styles.name}>{user.name}</Text>
-        <View style={styles.planBadge}>
+        <View style={[styles.planBadge, user.plan === 'Free Plan' ? { backgroundColor: '#888888' } : { backgroundColor: colors.primary }]}>
           <Text style={styles.planBadgeText}>{user.plan}</Text>
         </View>
       </View>
@@ -60,9 +102,18 @@ export default function ProfileScreen({ navigation }) {
         {user.renewDate && (
           <Text style={styles.renewDate}>Renews {user.renewDate}</Text>
         )}
-        <TouchableOpacity style={styles.manageButton}>
+        <TouchableOpacity 
+          style={[styles.manageButton, user.plan === 'Free Plan' && { backgroundColor: colors.primary }]}
+          onPress={() => {
+            if (user.plan === 'Free Plan') {
+              navigation.navigate('Courses');
+            } else {
+              Alert.alert('Orange Elixers Academy', 'Your active ₹2,000 course package provides unlimited lectures, discussions, and educational material. Enjoy learning!');
+            }
+          }}
+        >
           <Text style={styles.manageButtonText}>
-            {user.plan === 'Free Plan' ? 'Upgrade to Premium' : 'Manage'}
+            {user.plan === 'Free Plan' ? 'Upgrade to Premium' : 'Manage Subscription'}
           </Text>
         </TouchableOpacity>
       </View>
@@ -101,6 +152,12 @@ const styles = StyleSheet.create({
   avatarContainer: {
     alignItems: 'center',
     paddingVertical: 32,
+  },
+  avatarImage: {
+    width: 90,
+    height: 90,
+    borderRadius: 45,
+    marginBottom: 12,
   },
   avatar: {
     width: 90,

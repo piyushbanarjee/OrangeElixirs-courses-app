@@ -9,25 +9,55 @@ import {
 } from 'react-native';
 import { colors } from '../theme/colors';
 
-const DUMMY_COURSE = {
-  title: 'Candlestick Patterns Masterclass',
-  category: 'TECHNICAL',
-  duration: '45m',
-  description: 'Master the art of reading candlestick patterns to predict market movements with confidence. This course covers all major patterns used by professional traders.',
-  modules: [
-    { id: '1', title: 'Introduction to Candlesticks', duration: '5m', completed: true },
-    { id: '2', title: 'Bullish Patterns', duration: '10m', completed: true },
-    { id: '3', title: 'Bearish Patterns', duration: '10m', completed: false },
-    { id: '4', title: 'Reversal Patterns', duration: '10m', completed: false },
-    { id: '5', title: 'Putting It All Together', duration: '10m', completed: false },
-  ],
-};
+export default function CoursePlayerScreen({ route, navigation }) {
+  const { course } = route.params || {};
 
-export default function CoursePlayerScreen({ navigation }) {
-  const [activeModule, setActiveModule] = useState(DUMMY_COURSE.modules[0]);
+  // Construct dynamic kid-friendly lectures list based on the chosen category
+  const getModulesByCategory = (category) => {
+    switch (category) {
+      case 'STOCKS':
+        return [
+          { id: '1', title: '💼 What is a Business?', duration: '5m', completed: true },
+          { id: '2', title: '📈 What is a Stock Share?', duration: '7m', completed: false },
+          { id: '3', title: '🏛️ How Stock Markets Work', duration: '8m', completed: false },
+          { id: '4', title: '📊 Why Stock Prices Change', duration: '10m', completed: false },
+        ];
+      case 'INVESTING':
+        return [
+          { id: '1', title: '🌱 What is Interest?', duration: '8m', completed: false },
+          { id: '2', title: '💰 Simple vs. Compound Growth', duration: '10m', completed: false },
+          { id: '3', title: '✨ The Eighth Wonder of the World', duration: '12m', completed: false },
+          { id: '4', title: '⏳ Starting Early is the Secret', duration: '10m', completed: false },
+        ];
+      case 'RISK':
+        return [
+          { id: '1', title: '🛡️ Spotting Internet Scams', duration: '6m', completed: true },
+          { id: '2', title: '🔑 Protecting Passwords & PINs', duration: '6m', completed: false },
+          { id: '3', title: '🌊 What is Financial Risk?', duration: '7m', completed: false },
+          { id: '4', title: '🧠 Making Smart Money Decisions', duration: '6m', completed: false },
+        ];
+      case 'FOUNDATION':
+      default:
+        return [
+          { id: '1', title: '💵 What is Money?', duration: '3m', completed: true },
+          { id: '2', title: '🐷 Why do we save cash?', duration: '4m', completed: true },
+          { id: '3', title: '🏦 How Banks Keep Money Safe', duration: '4m', completed: false },
+          { id: '4', title: '📝 Your First Allowance Budget', duration: '4m', completed: false },
+        ];
+    }
+  };
 
-  const completedCount = DUMMY_COURSE.modules.filter(m => m.completed).length;
-  const progress = Math.round((completedCount / DUMMY_COURSE.modules.length) * 100);
+  const activeCourse = {
+    title: course?.title || '💸 Money Basics 101',
+    description: course?.description || 'Learn where money comes from, how banks keep it safe, and the smart way to budget your allowance!',
+    vimeoId: course?.vimeoId || null,
+    modules: course?.modules && course.modules.length > 0 ? course.modules : getModulesByCategory(course?.category || 'FOUNDATION'),
+  };
+
+  const [activeModule, setActiveModule] = useState(activeCourse.modules[0]);
+
+  const completedCount = activeCourse.modules.filter(m => m.completed).length;
+  const progress = Math.round((completedCount / activeCourse.modules.length) * 100);
 
   return (
     <SafeAreaView style={styles.container}>
@@ -44,14 +74,30 @@ export default function CoursePlayerScreen({ navigation }) {
 
         {/* Video Player Placeholder */}
         <View style={styles.videoPlayer}>
-          <Text style={styles.playIcon}>▶</Text>
-          <Text style={styles.videoTitle}>{activeModule.title}</Text>
+          {activeModule?.vimeoId ? (
+            <View style={styles.vimeoPlaceholder}>
+              <Text style={styles.playIcon}>▶</Text>
+              <Text style={styles.vimeoText}>Vimeo Stream Ready</Text>
+              <Text style={styles.vimeoId}>ID: {activeModule.vimeoId}</Text>
+            </View>
+          ) : (
+            <>
+              <Text style={styles.playIcon}>▶</Text>
+              <Text style={styles.videoTitle}>{activeModule.title}</Text>
+            </>
+          )}
         </View>
 
         {/* Course Info */}
         <View style={styles.courseInfo}>
-          <Text style={styles.courseTitle}>{DUMMY_COURSE.title}</Text>
-          <Text style={styles.courseDescription}>{DUMMY_COURSE.description}</Text>
+          <Text style={styles.courseTitle}>{activeCourse.title}</Text>
+          <Text style={styles.courseDescription}>{activeCourse.description}</Text>
+
+          {activeModule?.pdfUrl && (
+            <TouchableOpacity style={styles.pdfButton} onPress={() => Alert.alert('Downloading PDF...', 'The study notes are opening.')}>
+              <Text style={styles.pdfButtonText}>📄 Open Study Notes (PDF)</Text>
+            </TouchableOpacity>
+          )}
 
           {/* Progress */}
           <View style={styles.progressContainer}>
@@ -67,7 +113,7 @@ export default function CoursePlayerScreen({ navigation }) {
         {/* Module List */}
         <View style={styles.moduleList}>
           <Text style={styles.moduleListTitle}>Course Modules</Text>
-          {DUMMY_COURSE.modules.map((module, index) => (
+          {activeCourse.modules.map((module, index) => (
             <TouchableOpacity
               key={module.id}
               style={[
@@ -102,6 +148,8 @@ export default function CoursePlayerScreen({ navigation }) {
   );
 }
 
+import { Alert } from 'react-native';
+
 const styles = StyleSheet.create({
   container: {
     flex: 1,
@@ -131,6 +179,19 @@ const styles = StyleSheet.create({
     fontSize: 14,
     color: 'rgba(255,255,255,0.7)',
   },
+  vimeoPlaceholder: {
+    alignItems: 'center',
+    gap: 8,
+  },
+  vimeoText: {
+    color: '#00ADEF', // Vimeo Blue
+    fontWeight: 'bold',
+    fontSize: 16,
+  },
+  vimeoId: {
+    color: 'rgba(255,255,255,0.7)',
+    fontSize: 12,
+  },
   courseInfo: {
     padding: 20,
   },
@@ -145,6 +206,20 @@ const styles = StyleSheet.create({
     color: colors.textMuted,
     lineHeight: 20,
     marginBottom: 16,
+  },
+  pdfButton: {
+    backgroundColor: '#E8F4FF',
+    padding: 12,
+    borderRadius: 8,
+    borderWidth: 1,
+    borderColor: '#B0D4FF',
+    marginBottom: 16,
+    alignItems: 'center',
+  },
+  pdfButtonText: {
+    color: '#0056b3',
+    fontWeight: 'bold',
+    fontSize: 14,
   },
   progressContainer: {
     marginTop: 4,

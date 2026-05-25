@@ -5,6 +5,7 @@ import {
   StyleSheet,
   TouchableOpacity,
 } from 'react-native';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import { colors } from '../theme/colors';
 
 export default function PinSetupScreen({ navigation }) {
@@ -39,8 +40,16 @@ export default function PinSetupScreen({ navigation }) {
         // Confirm PIN matches
         setTimeout(() => {
           if (pin === firstPin) {
-            // PINs match — navigate to main app
-            navigation.replace('Main');
+            const savePin = async () => {
+              try {
+                await AsyncStorage.setItem('user_pin', pin);
+                navigation.replace('Main');
+              } catch (err) {
+                console.error('Error saving PIN:', err);
+                navigation.replace('Main');
+              }
+            };
+            savePin();
           } else {
             setError('PINs do not match. Try again.');
             setPin('');

@@ -1,15 +1,97 @@
-import React from 'react';
+import React, { useState, useEffect } from 'react';
 import {
   View,
   Text,
   StyleSheet,
   TouchableOpacity,
+  ActivityIndicator,
+  Alert,
 } from 'react-native';
+import { GoogleSignin } from '@react-native-google-signin/google-signin';
+import { signInWithCredential, GoogleAuthProvider } from 'firebase/auth';
+import { auth } from '../config/firebase';
 import { colors } from '../theme/colors';
 
+// ==========================================
+// CONFIGURATION PLACEHOLDER
+// ==========================================
+// 1. Go to Firebase Console -> Authentication -> Sign-in method -> Google.
+// 2. Expand the "Web SDK configuration" section.
+// 3. Copy the "Web client ID" and paste it here.
+const WEB_CLIENT_ID = '1093060876224-fohic435ar0g8te0f4e0mr07cb169gtd.apps.googleusercontent.com';
+
 export default function SignUpScreen({ navigation }) {
-  const handleGoogleSignIn = () => {
-    navigation.replace('PinSetup');
+  const [loading, setLoading] = useState(false);
+
+  useEffect(() => {
+    // Configure Google Sign-In only if we have a valid Web Client ID
+    if (WEB_CLIENT_ID !== 'YOUR_WEB_CLIENT_ID') {
+      GoogleSignin.configure({
+        webClientId: WEB_CLIENT_ID,
+        offlineAccess: false,
+      });
+    }
+  }, []);
+
+  const handleGoogleSignIn = async () => {
+    // ----------------------------------------
+    // FALLBACK SIMULATION FOR TESTING
+    // ----------------------------------------
+    if (WEB_CLIENT_ID === 'YOUR_WEB_CLIENT_ID') {
+      Alert.alert(
+        'Developer Simulation Mode',
+        'Google Sign-In code is fully wired! 🚀\n\nSince "YOUR_WEB_CLIENT_ID" has not been configured yet, we will simulate a successful Google Auth flow so you can test the PIN setup and main app navigation.\n\nTo wire this to a live Firebase project, follow the step-by-step instructions in the developer guide.',
+        [
+          {
+            text: 'Continue to PIN Setup',
+            onPress: () => navigation.replace('PinSetup'),
+          },
+        ]
+      );
+      return;
+    }
+
+    // ----------------------------------------
+    // PRODUCTION FIREBASE GOOGLE SIGN-IN
+    // ----------------------------------------
+    setLoading(true);
+    try {
+      await GoogleSignin.hasPlayServices({ showPlayServicesUpdateDialog: true });
+      const response = await GoogleSignin.signIn();
+      
+      // Handle the new nested response structure in v13+ of the library
+      const idToken = response?.data?.idToken || response?.idToken;
+      
+      if (!idToken) {
+        throw new Error('Google Sign-In did not return an ID token.');
+      }
+
+      // Authenticate with Firebase using Google credentials
+      const credential = GoogleAuthProvider.credential(idToken);
+      const userCredential = await signInWithCredential(auth, credential);
+      const user = userCredential.user;
+
+      console.log('Firebase User logged in successfully:', user.email);
+
+      // Successfully authenticated! Navigate to PIN Setup
+      navigation.replace('PinSetup');
+    } catch (error) {
+      console.error('Google Sign-In Error:', error);
+      
+      // Map error codes to user-friendly messages
+      let errorMessage = 'An error occurred during Google Sign-In. Please try again.';
+      if (error.code === 'DEVELOPER_ERROR') {
+        errorMessage = 'Firebase Developer Error (Status 10).\n\nThis usually means your SHA-1 debug fingerprint or package name does not match the configuration in your Google/Firebase Console.';
+      } else if (error.code === 'SIGN_IN_CANCELLED') {
+        errorMessage = 'Sign-in was cancelled.';
+      } else if (error.code === 'IN_PROGRESS') {
+        errorMessage = 'Sign-in is already in progress.';
+      }
+
+      Alert.alert('Sign-In Failed', errorMessage);
+    } finally {
+      setLoading(false);
+    }
   };
 
   return (
@@ -21,13 +103,18 @@ export default function SignUpScreen({ navigation }) {
       </View>
 
       <View style={styles.buttonContainer}>
-        <TouchableOpacity
-          style={styles.googleButton}
-          onPress={handleGoogleSignIn}
-        >
-          <Text style={styles.googleLogo}>G</Text>
-          <Text style={styles.googleButtonText}>Continue with Google</Text>
-        </TouchableOpacity>
+        {loading ? (
+          <ActivityIndicator size="large" color={colors.primary} />
+        ) : (
+          <TouchableOpacity
+            style={styles.googleButton}
+            onPress={handleGoogleSignIn}
+            activeOpacity={0.8}
+          >
+            <Text style={styles.googleLogo}>G</Text>
+            <Text style={styles.googleButtonText}>Continue with Google</Text>
+          </TouchableOpacity>
+        )}
       </View>
 
       <Text style={styles.terms}>

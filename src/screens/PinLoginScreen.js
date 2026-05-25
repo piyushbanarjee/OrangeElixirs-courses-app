@@ -1,15 +1,85 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import {
   View,
   Text,
   StyleSheet,
   TouchableOpacity,
+  Alert,
 } from 'react-native';
+import * as LocalAuthentication from 'expo-local-authentication';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import { colors } from '../theme/colors';
 
 export default function PinLoginScreen({ navigation }) {
   const [pin, setPin] = useState('');
   const [error, setError] = useState('');
+
+  useEffect(() => {
+    // Automatically trigger biometric lock screen on launch if supported
+    triggerBiometricAuth();
+  }, []);
+
+  const triggerBiometricAuth = async () => {
+    try {
+      // 1. Check if hardware supports biometrics
+      const hasHardware = await LocalAuthentication.hasHardwareAsync();
+      if (!hasHardware) return;
+
+      // 2. Check if any fingerprints/faces are enrolled
+      const isEnrolled = await LocalAuthentication.isEnrolledAsync();
+      if (!isEnrolled) return;
+
+      // 3. Trigger authentic prompt
+      const result = await LocalAuthentication.authenticateAsync({
+        promptMessage: 'Sign in to Orange Elixers',
+        fallbackLabel: 'Use PIN Passcode',
+        disableDeviceFallback: true, // We want to use our custom PIN keypad as fallback
+      });
+
+      if (result.success) {
+        navigation.replace('Main');
+      }
+    } catch (err) {
+      console.log('Biometric error during launch:', err);
+    }
+  };
+
+  const handleManualBiometricPress = async () => {
+    try {
+      const hasHardware = await LocalAuthentication.hasHardwareAsync();
+      if (!hasHardware) {
+        Alert.alert(
+          'Not Supported',
+          'This device or emulator does not have biometric hardware sensors configured.'
+        );
+        return;
+      }
+
+      const isEnrolled = await LocalAuthentication.isEnrolledAsync();
+      if (!isEnrolled) {
+        Alert.alert(
+          'No Biometrics Enrolled',
+          'Please set up at least one fingerprint or face unlock in your phone settings first, then restart the app.'
+        );
+        return;
+      }
+
+      const result = await LocalAuthentication.authenticateAsync({
+        promptMessage: 'Unlock Orange Elixers',
+        fallbackLabel: 'Use PIN Passcode',
+        disableDeviceFallback: true,
+      });
+
+      if (result.success) {
+        navigation.replace('Main');
+      } else {
+        setError('Biometric verification cancelled.');
+      }
+    } catch (err) {
+      console.error('Biometric authentication error:', err);
+      setError('An error occurred during verification.');
+    }
+  };
 
   const handleNumberPress = (num) => {
     if (pin.length < 4) {
@@ -23,12 +93,28 @@ export default function PinLoginScreen({ navigation }) {
     setError('');
   };
 
-  React.useEffect(() => {
+  // Automatically check PIN when 4 digits entered
+  useEffect(() => {
     if (pin.length === 4) {
-      setTimeout(() => {
-        // For now navigate to Main — later we'll check against stored PIN
-        navigation.replace('Main');
-      }, 300);
+      const verifyPin = async () => {
+        try {
+          const savedPin = await AsyncStorage.getItem('user_pin');
+          // If no PIN has been set up yet, fallback to default '1234' for developer convenience
+          const expectedPin = savedPin || '1234';
+
+          if (pin === expectedPin) {
+            setTimeout(() => {
+              navigation.replace('Main');
+            }, 200);
+          } else {
+            setError('Incorrect PIN. Please try again.');
+            setPin('');
+          }
+        } catch (err) {
+          console.error('PIN read error:', err);
+        }
+      };
+      verifyPin();
     }
   }, [pin]);
 
@@ -92,7 +178,10 @@ export default function PinLoginScreen({ navigation }) {
       </View>
 
       {/* Fingerprint */}
-      <TouchableOpacity style={styles.fingerprintContainer}>
+      <TouchableOpacity 
+        style={styles.fingerprintContainer}
+        onPress={handleManualBiometricPress}
+      >
         <Text style={styles.fingerprintIcon}>👆</Text>
         <Text style={styles.fingerprintText}>USE FINGERPRINT</Text>
       </TouchableOpacity>

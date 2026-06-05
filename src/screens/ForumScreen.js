@@ -6,14 +6,15 @@ import {
   FlatList,
   TouchableOpacity,
   TextInput,
-  SafeAreaView,
   Modal,
   Image,
   Alert,
   KeyboardAvoidingView,
   Platform,
   ActivityIndicator,
+  Keyboard,
 } from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
 import { 
   collection, 
   getDocs, 
@@ -56,8 +57,18 @@ export default function ForumScreen() {
   const [loadingComments, setLoadingComments] = useState(false);
   const [submittingComment, setSubmittingComment] = useState(false);
   const [replyingTo, setReplyingTo] = useState(null); // { id, username }
+  const [keyboardVisible, setKeyboardVisible] = useState(false);
 
   const commentInputRef = useRef(null);
+
+  useEffect(() => {
+    const showSubscription = Keyboard.addListener('keyboardDidShow', () => setKeyboardVisible(true));
+    const hideSubscription = Keyboard.addListener('keyboardDidHide', () => setKeyboardVisible(false));
+    return () => {
+      showSubscription.remove();
+      hideSubscription.remove();
+    };
+  }, []);
 
   const authorName = currentUser?.displayName || 'Active Student';
   const authorPhoto = currentUser?.photoURL || null;
@@ -767,7 +778,10 @@ export default function ForumScreen() {
             )}
 
             {/* Comment Input */}
-            <View style={styles.commentInputContainer}>
+            <View style={[
+              styles.commentInputContainer,
+              { paddingBottom: keyboardVisible ? 12 : (Platform.OS === 'ios' ? 32 : 24) }
+            ]}>
               <TextInput
                 ref={commentInputRef}
                 style={styles.commentInput}
@@ -1179,7 +1193,6 @@ const styles = StyleSheet.create({
     borderTopColor: '#F0F0F0',
     alignItems: 'center',
     gap: 10,
-    marginBottom: Platform.OS === 'ios' ? 24 : 12,
   },
   commentInput: {
     flex: 1,

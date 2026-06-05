@@ -120,7 +120,25 @@ export default function ForumScreen() {
   useEffect(() => {
     const q = query(collection(db, 'forum_posts'), orderBy('createdAt', 'desc'));
     const unsubscribe = onSnapshot(q, 
-      (querySnapshot) => {
+      async (querySnapshot) => {
+        if (querySnapshot.empty) {
+          // Seeding initial posts to Firestore so they are real cloud documents
+          try {
+            for (const post of INITIAL_POSTS) {
+              const { id, ...postData } = post;
+              await addDoc(collection(db, 'forum_posts'), {
+                ...postData,
+                likes: 0,
+                comments: 0,
+                likedBy: [],
+                createdAt: new Date(Date.now() - 3600000 * parseInt(id)).toISOString(), // mock time
+              });
+            }
+          } catch (err) {
+            console.error('Failed to seed initial posts:', err);
+          }
+          return;
+        }
         const postsList = [];
         querySnapshot.forEach((doc) => {
           postsList.push({ id: doc.id, ...doc.data() });
@@ -166,6 +184,18 @@ export default function ForumScreen() {
 
     return unsubscribe;
   }, [selectedPost]);
+
+  // Self-healing: sync the post document's comments counter field to match the subcollection replies count
+  useEffect(() => {
+    if (activePost && comments.length !== activePost.comments) {
+      const postRef = doc(db, 'forum_posts', activePost.id);
+      updateDoc(postRef, {
+        comments: comments.length
+      }).catch(err => {
+        console.error("Auto-sync comments counter failed:", err);
+      });
+    }
+  }, [comments, activePost]);
 
   // Tree helper to display threaded comments
   const getThreadedComments = () => {

@@ -13,6 +13,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { auth, db } from '../config/firebase';
 import { signOut } from 'firebase/auth';
 import { doc, getDoc, setDoc } from 'firebase/firestore';
+import { GoogleSignin } from '@react-native-google-signin/google-signin';
 import { colors } from '../theme/colors';
 
 export default function ProfileScreen({ navigation }) {
@@ -90,6 +91,15 @@ export default function ProfileScreen({ navigation }) {
           style: 'destructive',
           onPress: async () => {
             try {
+              // Configure Google Sign-In first to avoid "apiClient is null" crash
+              GoogleSignin.configure({
+                webClientId: '587786481180-2aig3h9eet68s188e7t9pl30r18t2sqa.apps.googleusercontent.com',
+              });
+              try {
+                await GoogleSignin.signOut();
+              } catch (gsError) {
+                console.log('Google SignOut error:', gsError);
+              }
               await signOut(auth);
               navigation.replace('SignUp');
             } catch (error) {

@@ -642,7 +642,7 @@ export default function ForumScreen() {
           behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
           style={styles.commentModalOverlay}
         >
-          <SafeAreaView style={styles.commentModalContent}>
+          <View style={styles.commentModalContent}>
             {/* Header */}
             <View style={styles.modalHeader}>
               <Text style={styles.modalTitle}>Discussion Thread</Text>
@@ -803,7 +803,7 @@ export default function ForumScreen() {
                 )}
               </TouchableOpacity>
             </View>
-          </SafeAreaView>
+          </View>
         </KeyboardAvoidingView>
       </Modal>
     </SafeAreaView>

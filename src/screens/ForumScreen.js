@@ -24,7 +24,9 @@ import {
   updateDoc, 
   deleteDoc, 
   increment,
-  onSnapshot
+  onSnapshot,
+  arrayUnion,
+  arrayRemove
 } from 'firebase/firestore';
 import { onAuthStateChanged } from 'firebase/auth';
 import { auth, db } from '../config/firebase';
@@ -236,6 +238,7 @@ export default function ForumScreen() {
           title: newTitle.trim(),
           preview: newContent.trim(),
           likes: 0,
+          likedBy: [],
           comments: 0,
           isPremiumUser: isSubscribed,
           createdAt: new Date().toISOString(),
@@ -276,14 +279,56 @@ export default function ForumScreen() {
     ]);
   };
 
-  const handleLike = async (postId) => {
+  const handleLikePost = async (post) => {
+    if (!currentUser?.email) {
+      Alert.alert('Authentication Required', 'Please log in to like posts.');
+      return;
+    }
     try {
-      const postRef = doc(db, 'forum_posts', postId);
-      await updateDoc(postRef, {
-        likes: increment(1)
-      });
+      const postRef = doc(db, 'forum_posts', post.id);
+      const emailLower = currentUser.email.toLowerCase();
+      const likedBy = Array.isArray(post.likedBy) ? post.likedBy : [];
+      const hasLiked = likedBy.includes(emailLower);
+
+      if (hasLiked) {
+        await updateDoc(postRef, {
+          likedBy: arrayRemove(emailLower),
+          likes: increment(-1)
+        });
+      } else {
+        await updateDoc(postRef, {
+          likedBy: arrayUnion(emailLower),
+          likes: increment(1)
+        });
+      }
     } catch (err) {
-      console.error('Like error:', err);
+      console.error('Like post error:', err);
+      Alert.alert('Action Failed', err.message);
+    }
+  };
+
+  const handleLikeComment = async (comment) => {
+    if (!currentUser?.email || !activePost) {
+      Alert.alert('Authentication Required', 'Please log in to like replies.');
+      return;
+    }
+    try {
+      const commentRef = doc(db, 'forum_posts', activePost.id, 'comments', comment.id);
+      const emailLower = currentUser.email.toLowerCase();
+      const likedBy = Array.isArray(comment.likedBy) ? comment.likedBy : [];
+      const hasLiked = likedBy.includes(emailLower);
+
+      if (hasLiked) {
+        await updateDoc(commentRef, {
+          likedBy: arrayRemove(emailLower)
+        });
+      } else {
+        await updateDoc(commentRef, {
+          likedBy: arrayUnion(emailLower)
+        });
+      }
+    } catch (err) {
+      console.error('Like comment error:', err);
       Alert.alert('Action Failed', err.message);
     }
   };
@@ -299,6 +344,7 @@ export default function ForumScreen() {
         authorEmail: currentUser?.email || '',
         photoURL: authorPhoto,
         createdAt: new Date().toISOString(),
+        likedBy: []
       };
 
       if (replyingTo) {
@@ -334,6 +380,9 @@ export default function ForumScreen() {
 
   const renderPost = ({ item }) => {
     const isOwner = currentUser?.email && item.authorEmail && item.authorEmail.toLowerCase() === currentUser.email.toLowerCase();
+    const emailLower = currentUser?.email?.toLowerCase();
+    const likedBy = Array.isArray(item.likedBy) ? item.likedBy : [];
+    const hasLiked = emailLower && likedBy.includes(emailLower);
 
     return (
       <TouchableOpacity 
@@ -374,10 +423,12 @@ export default function ForumScreen() {
           <Text style={styles.postPreview}>{item.preview}</Text>
           <View style={styles.postFooter}>
             <TouchableOpacity 
-              style={styles.actionButton} 
-              onPress={() => handleLike(item.id)}
+              style={[styles.actionButton, hasLiked && { backgroundColor: '#FFE6E6' }]} 
+              onPress={() => handleLikePost(item)}
             >
-              <Text style={styles.footerItem}>♥ {item.likes || 0}</Text>
+              <Text style={[styles.footerItem, hasLiked && { color: colors.coral, fontWeight: 'bold' }]}>
+                ♥ {item.likes || 0}
+              </Text>
             </TouchableOpacity>
 
             <TouchableOpacity 
@@ -599,6 +650,10 @@ export default function ForumScreen() {
                 keyExtractor={item => item.id}
                 renderItem={({ item }) => {
                   const hasDepth = item.depth > 0;
+                  const emailLower = currentUser?.email?.toLowerCase();
+                  const commentLikedBy = Array.isArray(item.likedBy) ? item.likedBy : [];
+                  const commentHasLiked = emailLower && commentLikedBy.includes(emailLower);
+
                   return (
                     <View style={[
                       styles.commentCard, 
@@ -630,13 +685,28 @@ export default function ForumScreen() {
                           </View>
                           <Text style={styles.commentText}>{item.text}</Text>
                           
-                          {/* Inline Reply trigger */}
-                          <TouchableOpacity 
-                            onPress={() => startReply(item)}
-                            style={styles.commentReplyButton}
-                          >
-                            <Text style={styles.commentReplyButtonText}>Reply</Text>
-                          </TouchableOpacity>
+                          <View style={{ flexDirection: 'row', gap: 16, alignItems: 'center', marginTop: 4 }}>
+                            {/* Inline Reply trigger */}
+                            <TouchableOpacity 
+                              onPress={() => startReply(item)}
+                              style={styles.commentReplyButton}
+                            >
+                              <Text style={styles.commentReplyButtonText}>Reply</Text>
+                            </TouchableOpacity>
+
+                            {/* Comment Like trigger */}
+                            <TouchableOpacity 
+                              onPress={() => handleLikeComment(item)}
+                              style={styles.commentReplyButton}
+                            >
+                              <Text style={[
+                                styles.commentReplyButtonText, 
+                                commentHasLiked && { color: colors.coral, fontWeight: 'bold' }
+                              ]}>
+                                ♥ {commentLikedBy.length}
+                              </Text>
+                            </TouchableOpacity>
+                          </View>
                         </View>
                       </View>
                     </View>

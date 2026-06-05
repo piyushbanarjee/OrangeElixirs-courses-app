@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   View,
   Text,
@@ -14,121 +14,186 @@ import {
   Platform,
   ActivityIndicator,
 } from 'react-native';
-import { collection, getDocs, addDoc, query, orderBy } from 'firebase/firestore';
-import AsyncStorage from '@react-native-async-storage/async-storage';
+import { 
+  collection, 
+  getDocs, 
+  addDoc, 
+  query, 
+  orderBy, 
+  doc, 
+  updateDoc, 
+  deleteDoc, 
+  increment,
+  onSnapshot
+} from 'firebase/firestore';
+import { onAuthStateChanged } from 'firebase/auth';
 import { auth, db } from '../config/firebase';
 import { colors } from '../theme/colors';
 
-const INITIAL_POSTS = [
-  {
-    id: '1',
-    username: 'Ananya Sharma',
-    photoURL: 'https://images.unsplash.com/photo-1494790108377-be9c29b29330?auto=format&fit=crop&w=150&q=80',
-    time: '2 hours ago',
-    title: 'Best financial habits for teens',
-    preview: 'I have started separating my allowance into saving, spending, and investing buckets. The habit change is amazing...',
-    likes: 24,
-    comments: 8,
-    isPremiumUser: false,
-  },
-  {
-    id: '2',
-    username: 'Kabir Mehta',
-    photoURL: 'https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?auto=format&fit=crop&w=150&q=80',
-    time: '5 hours ago',
-    title: 'Understanding stock basics',
-    preview: 'Just wanted to share how I analyze stocks. I look at companies I actually use like Apple, Google, or Netflix...',
-    likes: 56,
-    comments: 12,
-    isPremiumUser: true,
-  },
-  {
-    id: '3',
-    username: 'Rohan Das',
-    photoURL: 'https://images.unsplash.com/photo-1500648767791-00dcc994a43e?auto=format&fit=crop&w=150&q=80',
-    time: '1 day ago',
-    title: 'What is compound interest?',
-    preview: 'Einstein called it the eighth wonder of the world. Here is a simple explanation of how compound interest works for beginners...',
-    likes: 18,
-    comments: 34,
-    isPremiumUser: false,
-  },
-];
-
-// Inappropriate or toxic words filter list (Requirement 11)
+// Inappropriate or toxic words filter list
 const BANNED_WORDS = ['bitch', 'fuck', 'sex','pimp', 'whore', 'bdsm','porn','pornography','piss','ass','shit', 'rape', 'chutiya','chod','chud','gaand','bhosdi','kutta','randi'];
 
 export default function ForumScreen() {
-  const [posts, setPosts] = useState(INITIAL_POSTS);
+  const [posts, setPosts] = useState([]);
   const [search, setSearch] = useState('');
   const [modalVisible, setModalVisible] = useState(false);
   const [newTitle, setNewTitle] = useState('');
   const [newContent, setNewContent] = useState('');
   const [loading, setLoading] = useState(true);
   const [isSubscribed, setIsSubscribed] = useState(false);
+  const [isAdmin, setIsAdmin] = useState(false);
+  const [editingPostId, setEditingPostId] = useState(null);
+  const [currentUser, setCurrentUser] = useState(auth.currentUser);
+  const [submitting, setSubmitting] = useState(false);
 
-  const currentUser = auth.currentUser;
+  // Comments State
+  const [commentModalVisible, setCommentModalVisible] = useState(false);
+  const [selectedPost, setSelectedPost] = useState(null);
+  const [comments, setComments] = useState([]);
+  const [newCommentText, setNewCommentText] = useState('');
+  const [loadingComments, setLoadingComments] = useState(false);
+  const [submittingComment, setSubmittingComment] = useState(false);
+  const [replyingTo, setReplyingTo] = useState(null); // { id, username }
+
+  const commentInputRef = useRef(null);
+
   const authorName = currentUser?.displayName || 'Active Student';
   const authorPhoto = currentUser?.photoURL || null;
 
+  // Real-time synchronization for active post details in modal
+  const activePost = posts.find(p => p.id === selectedPost?.id) || selectedPost;
+
   const filteredPosts = posts.filter(post =>
-    post.title.toLowerCase().includes(search.toLowerCase()) ||
-    post.username.toLowerCase().includes(search.toLowerCase())
+    (post.title || '').toLowerCase().includes(search.toLowerCase()) ||
+    (post.username || '').toLowerCase().includes(search.toLowerCase())
   );
 
+  // Sync auth state dynamically
   useEffect(() => {
-    loadPosts();
+    const unsubscribe = onAuthStateChanged(auth, (user) => {
+      setCurrentUser(user);
+    });
+    return unsubscribe;
   }, []);
 
-  const loadPosts = async () => {
-    // 1. Immediately load posts from local storage so the student sees content instantly
-    try {
-      const localData = await AsyncStorage.getItem('local_forum_posts');
-      if (localData) {
-        setPosts(JSON.parse(localData));
-      } else {
-        setPosts(INITIAL_POSTS);
-        await AsyncStorage.setItem('local_forum_posts', JSON.stringify(INITIAL_POSTS));
-      }
-    } catch (error) {
-      console.log('AsyncStorage initial load error:', error);
-    }
-    
-    // Stop the loading indicator immediately so the screen is interactive
-    setLoading(false);
-
-    // Also load subscription status
-    try {
-      const subStatus = await AsyncStorage.getItem('user_subscribed');
-      setIsSubscribed(subStatus === 'true');
-    } catch (err) {
-      console.log('Error reading subscription in forum:', err);
-    }
-
-    // 2. Query Firestore in the background with a strict 3-second timeout
-    try {
-      const q = query(collection(db, 'forum_posts'), orderBy('id', 'desc'));
-      
-      const fetchPromise = getDocs(q);
-      const timeoutPromise = new Promise((_, reject) => 
-        setTimeout(() => reject(new Error('Firestore connection timeout')), 3000)
+  // Fetch subscription, admin status, and posts on load
+  useEffect(() => {
+    if (currentUser?.email) {
+      // Listen to subscription status directly from Firestore
+      const subUnsub = onSnapshot(doc(db, 'premium_users', currentUser.email.toLowerCase()), 
+        (docSnap) => {
+          if (docSnap.exists() && docSnap.data().active) {
+            setIsSubscribed(true);
+          } else {
+            setIsSubscribed(false);
+          }
+        },
+        (error) => {
+          console.error('Error fetching subscription in forum:', error);
+        }
       );
 
-      // Race the network request against our 3-second timeout
-      const querySnapshot = await Promise.race([fetchPromise, timeoutPromise]);
-      
-      if (!querySnapshot.empty) {
-        const cloudPosts = [];
-        querySnapshot.forEach((doc) => {
-          cloudPosts.push({ id: doc.id, ...doc.data() });
-        });
-        setPosts(cloudPosts);
-        // Backup the synced posts locally
-        await AsyncStorage.setItem('local_forum_posts', JSON.stringify(cloudPosts));
-      }
-    } catch (error) {
-      console.log('Firestore background sync bypassed (expected if offline or console DB not set up yet):', error.message);
+      // Listen to user's admin field
+      const userUnsub = onSnapshot(doc(db, 'users', currentUser.uid), 
+        (docSnap) => {
+          if (docSnap.exists() && docSnap.data().isAdmin) {
+            setIsAdmin(true);
+          } else {
+            setIsAdmin(false);
+          }
+        },
+        (error) => {
+          console.error('Error fetching admin status in forum:', error);
+        }
+      );
+
+      return () => {
+        subUnsub();
+        userUnsub();
+      };
     }
+  }, [currentUser]);
+
+  // Real-time Firestore posts listener
+  useEffect(() => {
+    const q = query(collection(db, 'forum_posts'), orderBy('createdAt', 'desc'));
+    const unsubscribe = onSnapshot(q, 
+      (querySnapshot) => {
+        const postsList = [];
+        querySnapshot.forEach((doc) => {
+          postsList.push({ id: doc.id, ...doc.data() });
+        });
+        setPosts(postsList);
+        setLoading(false);
+      },
+      (error) => {
+        console.error('Firestore posts fetch error:', error);
+        setLoading(false);
+        Alert.alert('Database Connection Failed', error.message);
+      }
+    );
+
+    return unsubscribe;
+  }, []);
+
+  // Comments Listener
+  useEffect(() => {
+    if (!selectedPost) return;
+
+    setLoadingComments(true);
+    const commentsQuery = query(
+      collection(db, 'forum_posts', selectedPost.id, 'comments'),
+      orderBy('createdAt', 'asc')
+    );
+
+    const unsubscribe = onSnapshot(commentsQuery, 
+      (querySnapshot) => {
+        const commentsList = [];
+        querySnapshot.forEach((doc) => {
+          commentsList.push({ id: doc.id, ...doc.data() });
+        });
+        setComments(commentsList);
+        setLoadingComments(false);
+      },
+      (error) => {
+        console.error('Comments fetch error:', error);
+        setLoadingComments(false);
+        Alert.alert('Comments Loading Failed', error.message);
+      }
+    );
+
+    return unsubscribe;
+  }, [selectedPost]);
+
+  // Tree helper to display threaded comments
+  const getThreadedComments = () => {
+    const map = {};
+    const roots = [];
+    
+    comments.forEach(c => {
+      map[c.id] = { ...c, children: [] };
+    });
+    
+    comments.forEach(c => {
+      if (c.parentId && map[c.parentId]) {
+        map[c.parentId].children.push(map[c.id]);
+      } else {
+        roots.push(map[c.id]);
+      }
+    });
+
+    const flattened = [];
+    const flatten = (nodes, depth = 0) => {
+      nodes.forEach(node => {
+        flattened.push({ ...node, depth });
+        if (node.children && node.children.length > 0) {
+          flatten(node.children, depth + 1);
+        }
+      });
+    };
+    
+    flatten(roots);
+    return flattened;
   };
 
   const handleCreatePost = async () => {
@@ -137,7 +202,7 @@ export default function ForumScreen() {
       return;
     }
 
-    // Safety Filter / Moderation check (Requirement 11)
+    // Safety Filter / Moderation check
     const fullTextToCheck = `${newTitle} ${newContent}`.toLowerCase();
     const hasInappropriateContent = BANNED_WORDS.some(word => 
       fullTextToCheck.includes(word)
@@ -152,95 +217,197 @@ export default function ForumScreen() {
       return;
     }
 
-    const newPost = {
-      username: authorName,
-      photoURL: authorPhoto,
-      time: 'Just now',
-      title: newTitle.trim(),
-      preview: newContent.trim(),
-      likes: 0,
-      comments: 0,
-      isPremiumUser: isSubscribed,
-    };
+    setSubmitting(true);
 
-    setLoading(true);
-    let postsUpdated = false;
-
-    // 1. Try saving to Firestore Cloud Database
     try {
-      const docRef = await addDoc(collection(db, 'forum_posts'), {
-        ...newPost,
-        id: Date.now().toString(), // Keep an id for fallback sorting
-      });
+      if (editingPostId) {
+        const postRef = doc(db, 'forum_posts', editingPostId);
+        await updateDoc(postRef, {
+          title: newTitle.trim(),
+          preview: newContent.trim(),
+          time: 'Just now (Edited)'
+        });
+      } else {
+        await addDoc(collection(db, 'forum_posts'), {
+          username: authorName,
+          authorEmail: currentUser?.email || '',
+          photoURL: authorPhoto,
+          time: 'Just now',
+          title: newTitle.trim(),
+          preview: newContent.trim(),
+          likes: 0,
+          comments: 0,
+          isPremiumUser: isSubscribed,
+          createdAt: new Date().toISOString(),
+        });
+      }
       
-      if (docRef.id) {
-        postsUpdated = true;
-        await loadPosts();
-      }
+      setNewTitle('');
+      setNewContent('');
+      setEditingPostId(null);
+      setModalVisible(false);
+      Alert.alert(editingPostId ? 'Post Updated!' : 'Post Published!', 'Your educational discussion is now live on the cloud database.');
     } catch (error) {
-      console.log('Could not post to Firestore (expected if rules/DB not active), saving locally:', error);
+      console.error('Firestore post error:', error);
+      Alert.alert('Publishing Failed', error.message);
+    } finally {
+      setSubmitting(false);
     }
-
-    // 2. Local fallback if Firestore is not set up
-    if (!postsUpdated) {
-      try {
-        const localPost = { ...newPost, id: Date.now().toString() };
-        const updatedPosts = [localPost, ...posts];
-        setPosts(updatedPosts);
-        await AsyncStorage.setItem('local_forum_posts', JSON.stringify(updatedPosts));
-      } catch (error) {
-        console.error('Error saving post locally:', error);
-      }
-    }
-
-    setLoading(false);
-    setNewTitle('');
-    setNewContent('');
-    setModalVisible(false);
-    
-    Alert.alert('Post Published!', 'Your educational discussion is now live for all students to learn from.');
   };
 
-  const renderPost = ({ item }) => (
-    <TouchableOpacity style={styles.card} activeOpacity={0.95}>
-      <View style={styles.cardAccent} />
-      <View style={styles.cardContent}>
-        <View style={styles.cardHeader}>
-          <View style={styles.userInfo}>
-            {item.photoURL ? (
-              <Image source={{ uri: item.photoURL }} style={styles.avatarImage} />
-            ) : (
-              <View style={styles.avatar}>
-                <Text style={styles.avatarText}>
-                  {item.username[0]?.toUpperCase()}
-                </Text>
+  const handleEditClick = (item) => {
+    setNewTitle(item.title);
+    setNewContent(item.preview);
+    setEditingPostId(item.id);
+    setModalVisible(true);
+  };
+
+  const handleDeleteClick = (id) => {
+    Alert.alert('Delete Post', 'Are you sure you want to remove this discussion from the cloud?', [
+      { text: 'Cancel', style: 'cancel' },
+      { text: 'Delete', style: 'destructive', onPress: async () => {
+          try {
+            await deleteDoc(doc(db, 'forum_posts', id));
+          } catch (err) {
+            console.error('Firestore delete error:', err);
+            Alert.alert('Delete Failed', err.message);
+          }
+      }}
+    ]);
+  };
+
+  const handleLike = async (postId) => {
+    try {
+      const postRef = doc(db, 'forum_posts', postId);
+      await updateDoc(postRef, {
+        likes: increment(1)
+      });
+    } catch (err) {
+      console.error('Like error:', err);
+      Alert.alert('Action Failed', err.message);
+    }
+  };
+
+  const handleAddComment = async () => {
+    if (!newCommentText.trim()) return;
+    setSubmittingComment(true);
+
+    try {
+      const commentData = {
+        text: newCommentText.trim(),
+        username: authorName,
+        authorEmail: currentUser?.email || '',
+        photoURL: authorPhoto,
+        createdAt: new Date().toISOString(),
+      };
+
+      if (replyingTo) {
+        commentData.parentId = replyingTo.id;
+        commentData.replyToUsername = replyingTo.username;
+      }
+
+      // 1. Add comment to subcollection
+      await addDoc(collection(db, 'forum_posts', activePost.id, 'comments'), commentData);
+
+      // 2. Increment comment count on post
+      const postRef = doc(db, 'forum_posts', activePost.id);
+      await updateDoc(postRef, {
+        comments: increment(1)
+      });
+
+      setNewCommentText('');
+      setReplyingTo(null);
+    } catch (err) {
+      console.error('Add comment error:', err);
+      Alert.alert('Comment Post Failed', err.message);
+    } finally {
+      setSubmittingComment(false);
+    }
+  };
+
+  const startReply = (comment) => {
+    setReplyingTo({ id: comment.id, username: comment.username });
+    if (commentInputRef.current) {
+      commentInputRef.current.focus();
+    }
+  };
+
+  const renderPost = ({ item }) => {
+    const isOwner = currentUser?.email && item.authorEmail && item.authorEmail.toLowerCase() === currentUser.email.toLowerCase();
+
+    return (
+      <TouchableOpacity 
+        style={styles.card} 
+        activeOpacity={0.95}
+        onPress={() => {
+          setSelectedPost(item);
+          setCommentModalVisible(true);
+        }}
+      >
+        <View style={styles.cardAccent} />
+        <View style={styles.cardContent}>
+          <View style={styles.cardHeader}>
+            <View style={styles.userInfo}>
+              {item.photoURL ? (
+                <Image source={{ uri: item.photoURL }} style={styles.avatarImage} />
+              ) : (
+                <View style={styles.avatar}>
+                  <Text style={styles.avatarText}>
+                    {item.username ? item.username[0]?.toUpperCase() : 'S'}
+                  </Text>
+                </View>
+              )}
+              <View>
+                <View style={styles.usernameRow}>
+                  <Text style={styles.username}>{item.username}</Text>
+                  {item.isPremiumUser && (
+                    <View style={styles.premiumBadgeForum}>
+                      <Text style={styles.premiumBadgeForumText}>⭐ Premium</Text>
+                    </View>
+                  )}
+                </View>
+                <Text style={styles.time}>{item.time}</Text>
               </View>
-            )}
-            <View>
-              <View style={styles.usernameRow}>
-                <Text style={styles.username}>{item.username}</Text>
-                {item.isPremiumUser && (
-                  <View style={styles.premiumBadgeForum}>
-                    <Text style={styles.premiumBadgeForumText}>⭐ Premium</Text>
-                  </View>
-                )}
-              </View>
-              <Text style={styles.time}>{item.time}</Text>
             </View>
           </View>
-          <View style={styles.freeBadge}>
-            <Text style={styles.freeBadgeText}>FREE ACCESS</Text>
+          <Text style={styles.postTitle}>{item.title}</Text>
+          <Text style={styles.postPreview}>{item.preview}</Text>
+          <View style={styles.postFooter}>
+            <TouchableOpacity 
+              style={styles.actionButton} 
+              onPress={() => handleLike(item.id)}
+            >
+              <Text style={styles.footerItem}>♥ {item.likes || 0}</Text>
+            </TouchableOpacity>
+
+            <TouchableOpacity 
+              style={styles.actionButton} 
+              onPress={() => {
+                setSelectedPost(item);
+                setCommentModalVisible(true);
+              }}
+            >
+              <Text style={styles.footerItem}>💬 {item.comments || 0}</Text>
+            </TouchableOpacity>
+
+            <View style={{ flex: 1 }} />
+            {(isOwner || isAdmin) && (
+              <View style={{ flexDirection: 'row', gap: 16 }}>
+                {isOwner && (
+                  <TouchableOpacity onPress={() => handleEditClick(item)}>
+                    <Text style={{ color: colors.primary, fontSize: 13, fontWeight: '600' }}>Edit</Text>
+                  </TouchableOpacity>
+                )}
+                <TouchableOpacity onPress={() => handleDeleteClick(item.id)}>
+                  <Text style={{ color: colors.coral, fontSize: 13, fontWeight: '600' }}>Delete</Text>
+                </TouchableOpacity>
+              </View>
+            )}
           </View>
         </View>
-        <Text style={styles.postTitle}>{item.title}</Text>
-        <Text style={styles.postPreview}>{item.preview}</Text>
-        <View style={styles.postFooter}>
-          <Text style={styles.footerItem}>♥ {item.likes}</Text>
-          <Text style={styles.footerItem}>💬 {item.comments}</Text>
-        </View>
-      </View>
-    </TouchableOpacity>
-  );
+      </TouchableOpacity>
+    );
+  };
 
   return (
     <SafeAreaView style={styles.container}>
@@ -265,7 +432,7 @@ export default function ForumScreen() {
       {loading ? (
         <View style={styles.loadingContainer}>
           <ActivityIndicator size="large" color={colors.primary} />
-          <Text style={styles.loadingText}>Syncing Discussions...</Text>
+          <Text style={styles.loadingText}>Syncing Cloud Discussions...</Text>
         </View>
       ) : (
         <FlatList
@@ -274,7 +441,9 @@ export default function ForumScreen() {
           renderItem={renderPost}
           contentContainerStyle={styles.list}
           showsVerticalScrollIndicator={false}
-          onRefresh={loadPosts}
+          onRefresh={() => {
+            setLoading(true);
+          }}
           refreshing={loading}
         />
       )}
@@ -282,7 +451,12 @@ export default function ForumScreen() {
       {/* Floating + Button */}
       <TouchableOpacity 
         style={styles.fab} 
-        onPress={() => setModalVisible(true)}
+        onPress={() => {
+          setEditingPostId(null);
+          setNewTitle('');
+          setNewContent('');
+          setModalVisible(true);
+        }}
         activeOpacity={0.8}
       >
         <Text style={styles.fabText}>+</Text>
@@ -302,8 +476,8 @@ export default function ForumScreen() {
           <View style={styles.modalContent}>
             {/* Modal Header */}
             <View style={styles.modalHeader}>
-              <Text style={styles.modalTitle}>Ask a Question</Text>
-              <TouchableOpacity onPress={() => setModalVisible(false)}>
+              <Text style={styles.modalTitle}>{editingPostId ? 'Edit Question' : 'Ask a Question'}</Text>
+              <TouchableOpacity onPress={() => setModalVisible(false)} disabled={submitting}>
                 <Text style={styles.closeIcon}>✕</Text>
               </TouchableOpacity>
             </View>
@@ -330,6 +504,7 @@ export default function ForumScreen() {
               value={newTitle}
               onChangeText={setNewTitle}
               maxLength={70}
+              editable={!submitting}
             />
 
             <TextInput
@@ -340,17 +515,181 @@ export default function ForumScreen() {
               onChangeText={setNewContent}
               multiline={true}
               numberOfLines={6}
+              editable={!submitting}
             />
 
             {/* Publish Button */}
             <TouchableOpacity 
-              style={styles.publishButton}
+              style={[styles.publishButton, submitting && { opacity: 0.7 }]}
               onPress={handleCreatePost}
+              disabled={submitting}
               activeOpacity={0.8}
             >
-              <Text style={styles.publishButtonText}>Publish Question</Text>
+              {submitting ? (
+                <ActivityIndicator color={colors.white} size="small" />
+              ) : (
+                <Text style={styles.publishButtonText}>{editingPostId ? 'Save Changes' : 'Publish Question'}</Text>
+              )}
             </TouchableOpacity>
           </View>
+        </KeyboardAvoidingView>
+      </Modal>
+
+      {/* Discussion Details & Threaded Comments Modal */}
+      <Modal
+        animationType="slide"
+        transparent={true}
+        visible={commentModalVisible}
+        onRequestClose={() => {
+          setCommentModalVisible(false);
+          setSelectedPost(null);
+          setReplyingTo(null);
+        }}
+      >
+        <KeyboardAvoidingView
+          behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+          style={styles.commentModalOverlay}
+        >
+          <SafeAreaView style={styles.commentModalContent}>
+            {/* Header */}
+            <View style={styles.modalHeader}>
+              <Text style={styles.modalTitle}>Discussion Thread</Text>
+              <TouchableOpacity onPress={() => {
+                setCommentModalVisible(false);
+                setSelectedPost(null);
+                setReplyingTo(null);
+              }}>
+                <Text style={styles.closeIcon}>✕</Text>
+              </TouchableOpacity>
+            </View>
+
+            {activePost && (
+              <FlatList
+                ListHeaderComponent={
+                  <View style={styles.commentHeaderPost}>
+                    <View style={styles.userInfo}>
+                      {activePost.photoURL ? (
+                        <Image source={{ uri: activePost.photoURL }} style={styles.avatarImage} />
+                      ) : (
+                        <View style={styles.avatar}>
+                          <Text style={styles.avatarText}>
+                            {activePost.username ? activePost.username[0]?.toUpperCase() : 'S'}
+                          </Text>
+                        </View>
+                      )}
+                      <View>
+                        <View style={styles.usernameRow}>
+                          <Text style={styles.username}>{activePost.username}</Text>
+                          {activePost.isPremiumUser && (
+                            <View style={styles.premiumBadgeForum}>
+                              <Text style={styles.premiumBadgeForumText}>⭐ Premium</Text>
+                            </View>
+                          )}
+                        </View>
+                        <Text style={styles.time}>{activePost.time}</Text>
+                      </View>
+                    </View>
+                    <Text style={[styles.postTitle, { marginTop: 12 }]}>{activePost.title}</Text>
+                    <Text style={styles.postPreview}>{activePost.preview}</Text>
+                    <View style={styles.divider} />
+                    <Text style={styles.commentsHeading}>Replies ({comments.length})</Text>
+                  </View>
+                }
+                data={getThreadedComments()}
+                keyExtractor={item => item.id}
+                renderItem={({ item }) => {
+                  const hasDepth = item.depth > 0;
+                  return (
+                    <View style={[
+                      styles.commentCard, 
+                      hasDepth && { 
+                        marginLeft: Math.min(item.depth * 18, 54),
+                        borderLeftWidth: 1.5,
+                        borderLeftColor: '#E0E0E0',
+                        paddingLeft: 10 
+                      }
+                    ]}>
+                      <View style={styles.commentUserInfo}>
+                        {item.photoURL ? (
+                          <Image source={{ uri: item.photoURL }} style={styles.commentAvatar} />
+                        ) : (
+                          <View style={styles.commentAvatarPlaceholder}>
+                            <Text style={styles.commentAvatarText}>
+                              {item.username ? item.username[0]?.toUpperCase() : 'S'}
+                            </Text>
+                          </View>
+                        )}
+                        <View style={{ flex: 1 }}>
+                          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                            <Text style={styles.commentUsername}>{item.username}</Text>
+                            {item.replyToUsername && (
+                              <Text style={styles.replyLabel}>
+                                reply to <Text style={{ fontWeight: 'bold' }}>@{item.replyToUsername}</Text>
+                              </Text>
+                            )}
+                          </View>
+                          <Text style={styles.commentText}>{item.text}</Text>
+                          
+                          {/* Inline Reply trigger */}
+                          <TouchableOpacity 
+                            onPress={() => startReply(item)}
+                            style={styles.commentReplyButton}
+                          >
+                            <Text style={styles.commentReplyButtonText}>Reply</Text>
+                          </TouchableOpacity>
+                        </View>
+                      </View>
+                    </View>
+                  );
+                }}
+                ListEmptyComponent={
+                  loadingComments ? (
+                    <ActivityIndicator size="small" color={colors.primary} style={{ marginVertical: 20 }} />
+                  ) : (
+                    <Text style={styles.noCommentsText}>No responses yet. Be the first to reply!</Text>
+                  )
+                }
+                contentContainerStyle={{ paddingBottom: 20 }}
+                showsVerticalScrollIndicator={false}
+              />
+            )}
+
+            {/* Replying indicator banner */}
+            {replyingTo && (
+              <View style={styles.replyingBanner}>
+                <Text style={styles.replyingText}>
+                  Replying to <Text style={{ fontWeight: 'bold' }}>@{replyingTo.username}</Text>
+                </Text>
+                <TouchableOpacity onPress={() => setReplyingTo(null)}>
+                  <Text style={styles.cancelReplyText}>✕ Cancel</Text>
+                </TouchableOpacity>
+              </View>
+            )}
+
+            {/* Comment Input */}
+            <View style={styles.commentInputContainer}>
+              <TextInput
+                ref={commentInputRef}
+                style={styles.commentInput}
+                placeholder={replyingTo ? `Reply to @${replyingTo.username}...` : "Write a response..."}
+                placeholderTextColor={colors.textMuted}
+                value={newCommentText}
+                onChangeText={setNewCommentText}
+                editable={!submittingComment}
+              />
+              <TouchableOpacity
+                style={[styles.sendButton, submittingComment && { opacity: 0.7 }]}
+                onPress={handleAddComment}
+                disabled={submittingComment}
+              >
+                {submittingComment ? (
+                  <ActivityIndicator color={colors.white} size="small" />
+                ) : (
+                  <Text style={styles.sendButtonText}>Send</Text>
+                )}
+              </TouchableOpacity>
+            </View>
+          </SafeAreaView>
         </KeyboardAvoidingView>
       </Modal>
     </SafeAreaView>
@@ -470,17 +809,6 @@ const styles = StyleSheet.create({
     fontSize: 11,
     color: colors.textMuted,
   },
-  freeBadge: {
-    backgroundColor: colors.peach,
-    paddingHorizontal: 8,
-    paddingVertical: 4,
-    borderRadius: 20,
-  },
-  freeBadgeText: {
-    fontSize: 10,
-    color: colors.primary,
-    fontWeight: '700',
-  },
   postTitle: {
     fontSize: 16,
     fontWeight: 'bold',
@@ -496,6 +824,13 @@ const styles = StyleSheet.create({
   postFooter: {
     flexDirection: 'row',
     gap: 16,
+    alignItems: 'center',
+  },
+  actionButton: {
+    paddingVertical: 4,
+    paddingHorizontal: 8,
+    borderRadius: 8,
+    backgroundColor: '#F8F8F8',
   },
   footerItem: {
     fontSize: 13,
@@ -627,6 +962,146 @@ const styles = StyleSheet.create({
   },
   loadingText: {
     color: colors.textMuted,
+    fontSize: 14,
+  },
+  // Comments Modal Styles
+  commentModalOverlay: {
+    flex: 1,
+    backgroundColor: 'rgba(0,0,0,0.5)',
+    justifyContent: 'flex-end',
+  },
+  commentModalContent: {
+    flex: 1,
+    backgroundColor: colors.white,
+    borderTopLeftRadius: 24,
+    borderTopRightRadius: 24,
+    paddingHorizontal: 20,
+    paddingTop: 20,
+    // Restricts modal height to 90% of screen to look premium and allow exit clicking
+    maxHeight: '92%',
+  },
+  commentHeaderPost: {
+    paddingVertical: 16,
+  },
+  divider: {
+    height: 1,
+    backgroundColor: '#F0F0F0',
+    marginVertical: 16,
+  },
+  commentsHeading: {
+    fontSize: 18,
+    fontWeight: 'bold',
+    color: colors.textDark,
+    marginBottom: 12,
+  },
+  noCommentsText: {
+    color: colors.textMuted,
+    textAlign: 'center',
+    marginVertical: 32,
+    fontSize: 14,
+  },
+  commentCard: {
+    paddingVertical: 10,
+    marginVertical: 4,
+  },
+  commentUserInfo: {
+    flexDirection: 'row',
+    gap: 10,
+    alignItems: 'flex-start',
+  },
+  commentAvatar: {
+    width: 28,
+    height: 28,
+    borderRadius: 14,
+  },
+  commentAvatarPlaceholder: {
+    width: 28,
+    height: 28,
+    borderRadius: 14,
+    backgroundColor: colors.peach,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  commentAvatarText: {
+    color: colors.primary,
+    fontSize: 12,
+    fontWeight: 'bold',
+  },
+  commentUsername: {
+    fontSize: 13,
+    fontWeight: 'bold',
+    color: colors.textDark,
+  },
+  replyLabel: {
+    fontSize: 11,
+    color: colors.textMuted,
+  },
+  commentText: {
+    fontSize: 14,
+    color: '#444',
+    lineHeight: 18,
+    marginTop: 2,
+  },
+  commentReplyButton: {
+    marginTop: 4,
+    alignSelf: 'flex-start',
+  },
+  commentReplyButtonText: {
+    color: colors.primary,
+    fontSize: 12,
+    fontWeight: '600',
+  },
+  replyingBanner: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    backgroundColor: '#FFF2E6',
+    borderWidth: 1,
+    borderColor: '#FFD9B3',
+    padding: 10,
+    borderRadius: 10,
+    marginBottom: 8,
+  },
+  replyingText: {
+    color: colors.primary,
+    fontSize: 13,
+  },
+  cancelReplyText: {
+    color: colors.coral,
+    fontSize: 13,
+    fontWeight: 'bold',
+  },
+  commentInputContainer: {
+    flexDirection: 'row',
+    paddingVertical: 12,
+    backgroundColor: colors.white,
+    borderTopWidth: 1,
+    borderTopColor: '#F0F0F0',
+    alignItems: 'center',
+    gap: 10,
+    marginBottom: Platform.OS === 'ios' ? 24 : 12,
+  },
+  commentInput: {
+    flex: 1,
+    backgroundColor: '#F5F5F5',
+    borderRadius: 20,
+    paddingHorizontal: 16,
+    paddingVertical: 10,
+    fontSize: 14,
+    color: colors.textDark,
+    maxHeight: 100,
+  },
+  sendButton: {
+    backgroundColor: colors.primary,
+    borderRadius: 20,
+    paddingHorizontal: 18,
+    paddingVertical: 10,
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+  sendButtonText: {
+    color: colors.white,
+    fontWeight: 'bold',
     fontSize: 14,
   },
 });

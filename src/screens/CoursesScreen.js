@@ -8,9 +8,12 @@ import {
   SafeAreaView,
   Modal,
   Alert,
+  ActivityIndicator,
 } from 'react-native';
-import AsyncStorage from '@react-native-async-storage/async-storage';
+import { auth, db } from '../config/firebase';
+import { doc, getDoc, setDoc, collection, getDocs, query, orderBy } from 'firebase/firestore';
 import { colors } from '../theme/colors';
+
 
 const FINANCE_COURSES = [
   {
@@ -55,6 +58,7 @@ export default function CoursesScreen({ navigation }) {
   const [isSubscribed, setIsSubscribed] = useState(false);
   const [modalVisible, setModalVisible] = useState(false);
   const [courses, setCourses] = useState(FINANCE_COURSES);
+  const [submitting, setSubmitting] = useState(false);
 
   useEffect(() => {
     checkSubscriptionStatus();
@@ -63,34 +67,48 @@ export default function CoursesScreen({ navigation }) {
 
   const loadCourses = async () => {
     try {
-      // 1. Fetch any newly created courses by the Admin from local storage
-      const existing = await AsyncStorage.getItem('admin_courses');
-      const customCourses = existing ? JSON.parse(existing) : [];
+      const q = query(collection(db, 'courses'), orderBy('createdAt', 'desc'));
+      const querySnapshot = await getDocs(q);
+      const customCourses = [];
+      querySnapshot.forEach((doc) => {
+        customCourses.push({ id: doc.id, ...doc.data() });
+      });
       
       // Combine custom admin courses with the default mock courses for a full catalog
       setCourses([...customCourses, ...FINANCE_COURSES]);
-      
-      // In production, we would also query Firestore here (e.g. collection('courses')) 
-      // and merge/sync them, similar to what we did in ForumScreen.
-    } catch(err) {
+    } catch (err) {
       console.error('Error loading courses:', err);
+      Alert.alert('Database Connection Failed', err.message);
     }
   };
 
   const checkSubscriptionStatus = async () => {
     try {
-      const status = await AsyncStorage.getItem('user_subscribed');
-      if (status === 'true') {
-        setIsSubscribed(true);
+      const currentUser = auth.currentUser;
+      if (currentUser?.email) {
+        const premiumDoc = await getDoc(doc(db, 'premium_users', currentUser.email.toLowerCase()));
+        if (premiumDoc.exists() && premiumDoc.data().active) {
+          setIsSubscribed(true);
+        }
       }
     } catch (error) {
       console.error('Subscription read error:', error);
+      Alert.alert('Subscription Check Failed', error.message);
     }
   };
 
   const handleSubscribe = async () => {
+    setSubmitting(true);
     try {
-      await AsyncStorage.setItem('user_subscribed', 'true');
+      const currentUser = auth.currentUser;
+      if (currentUser?.email) {
+        await setDoc(doc(db, 'premium_users', currentUser.email.toLowerCase()), {
+          email: currentUser.email,
+          active: true,
+          updatedAt: new Date().toISOString()
+        }, { merge: true });
+      }
+
       setIsSubscribed(true);
       setModalVisible(false);
       Alert.alert(
@@ -99,6 +117,9 @@ export default function CoursesScreen({ navigation }) {
       );
     } catch (error) {
       console.error('Subscription write error:', error);
+      Alert.alert('Subscription Failed', error.message);
+    } finally {
+      setSubmitting(false);
     }
   };
 
@@ -197,6 +218,7 @@ export default function CoursesScreen({ navigation }) {
             <TouchableOpacity 
               style={styles.closeButton} 
               onPress={() => setModalVisible(false)}
+              disabled={submitting}
             >
               <Text style={styles.closeText}>✕</Text>
             </TouchableOpacity>
@@ -233,11 +255,16 @@ export default function CoursesScreen({ navigation }) {
 
             {/* Pay Button */}
             <TouchableOpacity 
-              style={styles.payButton}
+              style={[styles.payButton, submitting && { opacity: 0.7 }]}
               onPress={handleSubscribe}
+              disabled={submitting}
               activeOpacity={0.8}
             >
-              <Text style={styles.payButtonText}>Pay ₹2,000 & Subscribe</Text>
+              {submitting ? (
+                <ActivityIndicator color={colors.white} size="small" />
+              ) : (
+                <Text style={styles.payButtonText}>Pay ₹2,000 & Subscribe</Text>
+              )}
             </TouchableOpacity>
           </View>
         </View>

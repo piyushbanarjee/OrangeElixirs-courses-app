@@ -11,7 +11,8 @@ import {
   Switch
 } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { collection, addDoc } from 'firebase/auth'; // We'll import db from config
+import { doc, setDoc } from 'firebase/firestore';
+import { collection, addDoc } from 'firebase/firestore'; 
 import { db } from '../config/firebase';
 import { colors } from '../theme/colors';
 
@@ -21,43 +22,63 @@ export default function AdminDashboardScreen({ navigation }) {
   const [description, setDescription] = useState('');
   const [isPremium, setIsPremium] = useState(true);
   const [loading, setLoading] = useState(false);
+  const [premiumEmail, setPremiumEmail] = useState('');
+  const [grantLoading, setGrantLoading] = useState(false);
+
+  const handleGrantPremium = async () => {
+    if (!premiumEmail.trim() || !premiumEmail.includes('@')) {
+      Alert.alert('Error', 'Please enter a valid email address.');
+      return;
+    }
+    setGrantLoading(true);
+    try {
+      const emailLower = premiumEmail.toLowerCase().trim();
+      await setDoc(doc(db, 'premium_users', emailLower), {
+        email: emailLower,
+        active: true,
+        updatedAt: new Date().toISOString()
+      }, { merge: true });
+      Alert.alert('Success', `Premium access granted to ${emailLower}`);
+      setPremiumEmail('');
+    } catch (err) {
+      console.error(err);
+      Alert.alert('Grant Premium Failed', err.message);
+    } finally {
+      setGrantLoading(false);
+    }
+  };
 
   const handlePublish = async () => {
-    if (!title || !description) {
+    if (!title.trim() || !description.trim()) {
       Alert.alert('Error', 'Please fill in the title and description.');
       return;
     }
 
     setLoading(true);
-    const newCourse = {
-      id: Date.now().toString(),
-      title,
-      category,
-      description,
+    const coursePayload = {
+      title: title.trim(),
+      category: category.trim() || 'FOUNDATION',
+      description: description.trim(),
       isPremium,
       createdAt: new Date().toISOString(),
-      modules: [] // Modules will be added in step 2
+      modules: []
     };
 
     try {
-      // 1. Save to local storage for instant offline access
-      const existing = await AsyncStorage.getItem('admin_courses');
-      const courses = existing ? JSON.parse(existing) : [];
-      courses.unshift(newCourse);
-      await AsyncStorage.setItem('admin_courses', JSON.stringify(courses));
+      // Save directly and strictly to Firestore
+      const docRef = await addDoc(collection(db, 'courses'), coursePayload);
+      
+      const createdCourse = {
+        id: docRef.id,
+        ...coursePayload
+      };
 
-      // 2. Attempt to save to Firestore
-      try {
-        await addDoc(collection(db, 'courses'), newCourse);
-      } catch (err) {
-        console.log('Firestore not ready, saved locally:', err.message);
-      }
-
-      Alert.alert('Step 1 Complete', 'Course created! Now let\'s add your video modules.', [
-        { text: 'Continue', onPress: () => navigation.replace('CourseManager', { course: newCourse }) }
+      Alert.alert('Step 1 Complete', 'Course created in the cloud database! Now let\'s add your video modules.', [
+        { text: 'Continue', onPress: () => navigation.replace('CourseManager', { course: createdCourse }) }
       ]);
     } catch (err) {
-      Alert.alert('Error', 'Could not save course.');
+      console.error('Firestore course publish error:', err);
+      Alert.alert('Publish Failed', err.message);
     } finally {
       setLoading(false);
     }
@@ -129,6 +150,34 @@ export default function AdminDashboardScreen({ navigation }) {
           </Text>
         </TouchableOpacity>
         
+        <View style={styles.divider} />
+
+        <Text style={styles.subtitle}>Manage Users</Text>
+        <Text style={styles.helperText}>
+          Grant premium access to specific testing accounts.
+        </Text>
+
+        <Text style={styles.label}>User Email Address</Text>
+        <TextInput
+          style={styles.input}
+          placeholder="student@example.com"
+          placeholderTextColor={colors.textMuted}
+          keyboardType="email-address"
+          autoCapitalize="none"
+          value={premiumEmail}
+          onChangeText={setPremiumEmail}
+        />
+
+        <TouchableOpacity 
+          style={styles.grantButton}
+          onPress={handleGrantPremium}
+          disabled={grantLoading}
+        >
+          <Text style={styles.publishButtonText}>
+            {grantLoading ? 'Granting...' : 'Grant Premium Access'}
+          </Text>
+        </TouchableOpacity>
+
         <View style={{ height: 40 }} />
       </ScrollView>
     </SafeAreaView>
@@ -209,5 +258,16 @@ const styles = StyleSheet.create({
     color: colors.white,
     fontSize: 16,
     fontWeight: 'bold',
+  },
+  divider: {
+    height: 1,
+    backgroundColor: '#E0E0E0',
+    marginVertical: 32,
+  },
+  grantButton: {
+    backgroundColor: colors.coral,
+    padding: 16,
+    borderRadius: 12,
+    alignItems: 'center',
   },
 });

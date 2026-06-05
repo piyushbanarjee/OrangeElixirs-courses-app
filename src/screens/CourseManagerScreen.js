@@ -10,7 +10,8 @@ import {
   TextInput,
   Alert
 } from 'react-native';
-import AsyncStorage from '@react-native-async-storage/async-storage';
+import { db } from '../config/firebase';
+import { doc, updateDoc } from 'firebase/firestore';
 import { colors } from '../theme/colors';
 
 export default function CourseManagerScreen({ route, navigation }) {
@@ -24,50 +25,63 @@ export default function CourseManagerScreen({ route, navigation }) {
   const [newVimeoId, setNewVimeoId] = useState('');
   const [newPdfUrl, setNewPdfUrl] = useState('');
   const [isUploadingPdf, setIsUploadingPdf] = useState(false);
+  const [newVideoUrl, setNewVideoUrl] = useState('');
+  const [isUploadingVideo, setIsUploadingVideo] = useState(false);
 
-  const saveModulesToStorage = async (updatedModules) => {
+  const [isSavingModule, setIsSavingModule] = useState(false);
+
+  const saveModulesToFirestore = async (updatedModules) => {
+    setIsSavingModule(true);
     try {
-      const existing = await AsyncStorage.getItem('admin_courses');
-      if (existing) {
-        const courses = JSON.parse(existing);
-        const updatedCourses = courses.map(c => {
-          if (c.id === course.id) {
-            return { ...c, modules: updatedModules };
-          }
-          return c;
-        });
-        await AsyncStorage.setItem('admin_courses', JSON.stringify(updatedCourses));
-      }
+      const courseRef = doc(db, 'courses', course.id);
+      await updateDoc(courseRef, {
+        modules: updatedModules
+      });
+      setModules(updatedModules);
+      
+      // Reset and close
+      setNewTitle('');
+      setNewDuration('');
+      setNewVideoUrl('');
+      setNewPdfUrl('');
+      setModalVisible(false);
+      Alert.alert('Success', 'Module added to the cloud database successfully!');
     } catch (err) {
       console.error('Failed to save modules:', err);
+      Alert.alert('Save Failed', err.message);
+    } finally {
+      setIsSavingModule(false);
     }
   };
 
   const handleAddModule = () => {
-    if (!newTitle || !newDuration || !newVimeoId) {
-      Alert.alert('Error', 'Please fill in Title, Duration, and Vimeo ID.');
+    if (!newTitle.trim() || !newDuration.trim() || !newVideoUrl) {
+      Alert.alert('Error', 'Please fill in Title, Duration, and attach a video.');
       return;
     }
 
     const newModule = {
       id: Date.now().toString(),
-      title: newTitle,
-      duration: newDuration,
-      vimeoId: newVimeoId,
+      title: newTitle.trim(),
+      duration: newDuration.trim(),
+      videoUrl: newVideoUrl,
       pdfUrl: newPdfUrl,
       completed: false
     };
 
     const updatedModules = [...modules, newModule];
-    setModules(updatedModules);
-    saveModulesToStorage(updatedModules);
+    saveModulesToFirestore(updatedModules);
+  };
 
-    // Reset and close
-    setNewTitle('');
-    setNewDuration('');
-    setNewVimeoId('');
-    setNewPdfUrl('');
-    setModalVisible(false);
+  const simulateVideoUpload = () => {
+    setIsUploadingVideo(true);
+    // Simulate Bunny.net Stream API upload
+    setTimeout(() => {
+      // Use a sample reliable mp4 URL for testing video playback
+      setNewVideoUrl('https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/BigBuckBunny.mp4');
+      setIsUploadingVideo(false);
+      Alert.alert('Success', 'Video uploaded to Bunny.net successfully!');
+    }, 2000);
   };
 
   const simulatePdfUpload = () => {
@@ -87,7 +101,7 @@ export default function CourseManagerScreen({ route, navigation }) {
         <Text style={styles.moduleDuration}>⏱ {item.duration}</Text>
       </View>
       <View style={styles.moduleDetails}>
-        <Text style={styles.detailText}>🎥 Vimeo: {item.vimeoId}</Text>
+        <Text style={styles.detailText}>🎥 Video Uploaded</Text>
         {item.pdfUrl ? (
           <Text style={styles.detailText}>📄 PDF Attached</Text>
         ) : (
@@ -152,22 +166,33 @@ export default function CourseManagerScreen({ route, navigation }) {
               onChangeText={setNewTitle}
             />
 
-            <View style={styles.row}>
-              <TextInput
-                style={[styles.input, { flex: 1, marginRight: 10 }]}
-                placeholder="Duration (e.g. 5m)"
-                placeholderTextColor={colors.textMuted}
-                value={newDuration}
-                onChangeText={setNewDuration}
-              />
-              <TextInput
-                style={[styles.input, { flex: 2 }]}
-                placeholder="Vimeo ID (e.g. 123456789)"
-                placeholderTextColor={colors.textMuted}
-                value={newVimeoId}
-                onChangeText={setNewVimeoId}
-              />
-            </View>
+              <View style={styles.row}>
+                <TextInput
+                  style={[styles.input, { flex: 1 }]}
+                  placeholder="Duration (e.g. 5m)"
+                  placeholderTextColor={colors.textMuted}
+                  value={newDuration}
+                  onChangeText={setNewDuration}
+                />
+              </View>
+
+              {/* Video Attachment Section */}
+              <View style={styles.pdfSection}>
+                <Text style={styles.pdfLabel}>Course Video (Required)</Text>
+                {newVideoUrl ? (
+                  <Text style={styles.pdfSuccess}>🎥 Video Uploaded (Bunny.net)</Text>
+                ) : (
+                  <TouchableOpacity 
+                    style={styles.attachButton}
+                    onPress={simulateVideoUpload}
+                    disabled={isUploadingVideo}
+                  >
+                    <Text style={styles.attachButtonText}>
+                      {isUploadingVideo ? 'Uploading to Bunny.net...' : '🎥 Upload Video'}
+                    </Text>
+                  </TouchableOpacity>
+                )}
+              </View>
 
             {/* PDF Attachment Section */}
             <View style={styles.pdfSection}>
@@ -191,14 +216,16 @@ export default function CourseManagerScreen({ route, navigation }) {
               <TouchableOpacity 
                 style={styles.cancelButton}
                 onPress={() => setModalVisible(false)}
+                disabled={isSavingModule}
               >
                 <Text style={styles.cancelText}>Cancel</Text>
               </TouchableOpacity>
               <TouchableOpacity 
-                style={styles.saveButton}
+                style={[styles.saveButton, isSavingModule && { opacity: 0.7 }]}
                 onPress={handleAddModule}
+                disabled={isSavingModule}
               >
-                <Text style={styles.saveText}>Save Module</Text>
+                <Text style={styles.saveText}>{isSavingModule ? 'Saving...' : 'Save Module'}</Text>
               </TouchableOpacity>
             </View>
           </View>

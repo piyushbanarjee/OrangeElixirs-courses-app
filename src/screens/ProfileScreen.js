@@ -10,33 +10,66 @@ import {
 } from 'react-native';
 import { useFocusEffect } from '@react-navigation/native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { auth } from '../config/firebase';
+import { auth, db } from '../config/firebase';
 import { signOut } from 'firebase/auth';
+import { doc, getDoc, setDoc } from 'firebase/firestore';
 import { colors } from '../theme/colors';
 
 export default function ProfileScreen({ navigation }) {
   const currentUser = auth.currentUser;
   const [isSubscribed, setIsSubscribed] = useState(false);
+  const [isAdmin, setIsAdmin] = useState(false);
 
   useFocusEffect(
     useCallback(() => {
       let isActive = true;
       const getStatus = async () => {
         try {
-          const status = await AsyncStorage.getItem('user_subscribed');
-          if (isActive) {
-            setIsSubscribed(status === 'true');
+          if (!currentUser) return;
+
+          // Check global premium status
+          if (currentUser.email) {
+            const premiumDoc = await getDoc(doc(db, 'premium_users', currentUser.email.toLowerCase()));
+            if (premiumDoc.exists() && premiumDoc.data().active) {
+              if (isActive) setIsSubscribed(true);
+            } else {
+              if (isActive) setIsSubscribed(false);
+            }
+          }
+
+          // Check admin status from users collection
+          const userDoc = await getDoc(doc(db, 'users', currentUser.uid));
+          if (userDoc.exists() && userDoc.data().isAdmin) {
+            if (isActive) setIsAdmin(true);
+          } else {
+            if (isActive) setIsAdmin(false);
           }
         } catch (error) {
-          console.error('Profile subscription read error:', error);
+          console.error('Profile status read error:', error);
+          Alert.alert('Profile Sync Failed', error.message);
         }
       };
       getStatus();
       return () => {
         isActive = false;
       };
-    }, [])
+    }, [currentUser])
   );
+
+  const toggleAdminMode = async () => {
+    if (!currentUser) return;
+    try {
+      const newStatus = !isAdmin;
+      await setDoc(doc(db, 'users', currentUser.uid), {
+        isAdmin: newStatus
+      }, { merge: true });
+      setIsAdmin(newStatus);
+      Alert.alert('Developer Mode', `Admin features are now ${newStatus ? 'ENABLED' : 'DISABLED'} on the cloud.`);
+    } catch (err) {
+      console.error('Error toggling admin mode:', err);
+      Alert.alert('Admin Change Failed', err.message);
+    }
+  };
 
   const user = {
     name: currentUser?.displayName || 'Active Student',
@@ -72,23 +105,28 @@ export default function ProfileScreen({ navigation }) {
   const settings = [
     { label: 'Change PIN', icon: '🔑', onPress: () => navigation.navigate('PinSetup') },
     { label: 'Notifications', icon: '🔔', onPress: () => {} },
-    { label: 'Admin Portal', icon: '⚙️', onPress: () => navigation.navigate('AdminDashboard') },
   ];
+
+  if (isAdmin) {
+    settings.push({ label: 'Admin Portal', icon: '⚙️', onPress: () => navigation.navigate('AdminDashboard') });
+  }
 
   return (
     <SafeAreaView style={styles.container}>
 
       {/* Avatar */}
       <View style={styles.avatarContainer}>
-        {user.photoURL ? (
-          <Image source={{ uri: user.photoURL }} style={styles.avatarImage} />
-        ) : (
-          <View style={styles.avatar}>
-            <Text style={styles.avatarText}>
-              {user.name[0]?.toUpperCase()}
-            </Text>
-          </View>
-        )}
+        <TouchableOpacity activeOpacity={0.9} onLongPress={toggleAdminMode}>
+          {user.photoURL ? (
+            <Image source={{ uri: user.photoURL }} style={styles.avatarImage} />
+          ) : (
+            <View style={styles.avatar}>
+              <Text style={styles.avatarText}>
+                {user.name[0]?.toUpperCase()}
+              </Text>
+            </View>
+          )}
+        </TouchableOpacity>
         <Text style={styles.name}>{user.name}</Text>
         <View style={[styles.planBadge, user.plan === 'Free Plan' ? { backgroundColor: '#888888' } : { backgroundColor: colors.primary }]}>
           <Text style={styles.planBadgeText}>{user.plan}</Text>

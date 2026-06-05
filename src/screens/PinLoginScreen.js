@@ -186,7 +186,7 @@ export default function PinLoginScreen({ navigation }) {
         <Text style={styles.fingerprintText}>USE FINGERPRINT</Text>
       </TouchableOpacity>
 
-      <View style={styles.glow} />
+      <View style={styles.glow} pointerEvents="none" />
     </View>
   );
 }

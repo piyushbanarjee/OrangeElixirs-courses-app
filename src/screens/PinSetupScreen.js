@@ -128,7 +128,7 @@ export default function PinSetupScreen({ navigation }) {
       </View>
 
       {/* Glow */}
-      <View style={styles.glow} />
+      <View style={styles.glow} pointerEvents="none" />
     </View>
   );
 }

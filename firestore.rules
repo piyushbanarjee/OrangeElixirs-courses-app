@@ -1,0 +1,99 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    
+    // Core check helpers
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+    
+    function isOwner(email) {
+      return isAuthenticated() && request.auth.token.email.lower() == email.lower();
+    }
+
+    function isDocOwner() {
+      return isAuthenticated() && request.auth.uid == resource.data.uid;
+    }
+    
+    function isAdmin() {
+      return isAuthenticated() && 
+        exists(/databases/$(database)/documents/users/$(request.auth.uid)) && 
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.isAdmin == true;
+    }
+
+    // 1. Users Profile
+    match /users/{userId} {
+      allow read: if isAuthenticated();
+      // Allow self-registration or admin edits
+      allow write: if isAuthenticated() && (request.auth.uid == userId || isAdmin());
+    }
+
+    // 2. Premium Users Subscriptions
+    match /premium_users/{email} {
+      allow read: if isAuthenticated();
+      // Allow user to self-subscribe or admin edits
+      allow write: if isAuthenticated() && (request.auth.token.email.lower() == email.lower() || isAdmin());
+    }
+
+    // 3. Courses Catalog
+    match /courses/{courseId} {
+      allow read: if isAuthenticated();
+      allow write: if isAdmin();
+      
+      // Progress trackers inside course
+      match /progress/{userId} {
+        allow read, write: if isAuthenticated() && request.auth.uid == userId;
+      }
+    }
+
+    // 4. Forum Discussion board
+    match /forum_posts/{postId} {
+      allow read: if isAuthenticated();
+      
+      // Creating a post
+      allow create: if isAuthenticated() && 
+        request.resource.data.authorEmail.lower() == request.auth.token.email.lower();
+      
+      // Updating likes count, comments count or self-editing preview/title
+      allow update: if isAuthenticated() && (
+        // Option A: Admin bypass
+        isAdmin() ||
+        // Option B: Self edit
+        (resource.data.authorEmail.lower() == request.auth.token.email.lower() && 
+         request.resource.data.authorEmail == resource.data.authorEmail) ||
+        // Option C: Liking a post or updating comments count (only likes, likedBy, or comments can change)
+        (request.resource.data.diff(resource.data).affectedKeys().hasOnly(['likes', 'likedBy', 'comments']))
+      );
+      
+      // Deleting a post
+      allow delete: if isAuthenticated() && (
+        isAdmin() || 
+        resource.data.authorEmail.lower() == request.auth.token.email.lower()
+      );
+
+      // Comments subcollection
+      match /comments/{commentId} {
+        allow read: if isAuthenticated();
+        
+        // Anyone authenticated can create a reply/comment
+        allow create: if isAuthenticated() && 
+          request.resource.data.authorEmail.lower() == request.auth.token.email.lower();
+          
+        // Allow updating comment (e.g. self edits or likes)
+        allow update: if isAuthenticated() && (
+          isAdmin() ||
+          // Self edit
+          (resource.data.authorEmail.lower() == request.auth.token.email.lower() &&
+           request.resource.data.authorEmail == resource.data.authorEmail) ||
+          // Liking a comment (only likedBy can change)
+          (request.resource.data.diff(resource.data).affectedKeys().hasOnly(['likedBy']))
+        );
+        
+        allow delete: if isAuthenticated() && (
+          isAdmin() || 
+          resource.data.authorEmail.lower() == request.auth.token.email.lower()
+        );
+      }
+    }
+  }
+}

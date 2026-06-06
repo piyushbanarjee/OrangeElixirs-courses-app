@@ -724,7 +724,7 @@ export default function ForumScreen() {
                               </Text>
                             )}
                           </View>
-                          <Text style={styles.commentText}>{item.text}</Text>
+                          <Text style={styles.commentText}>{item.text || item.content}</Text>
                           
                           <View style={{ flexDirection: 'row', gap: 16, alignItems: 'center', marginTop: 4 }}>
                             {/* Inline Reply trigger */}

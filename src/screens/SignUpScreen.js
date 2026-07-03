@@ -106,14 +106,23 @@ export default function SignUpScreen({ navigation }) {
         {loading ? (
           <ActivityIndicator size="large" color={colors.primary} />
         ) : (
-          <TouchableOpacity
-            style={styles.googleButton}
-            onPress={handleGoogleSignIn}
-            activeOpacity={0.8}
-          >
-            <Text style={styles.googleLogo}>G</Text>
-            <Text style={styles.googleButtonText}>Continue with Google</Text>
-          </TouchableOpacity>
+          <>
+            <TouchableOpacity
+              style={styles.googleButton}
+              onPress={handleGoogleSignIn}
+              activeOpacity={0.8}
+            >
+              <Text style={styles.googleLogo}>G</Text>
+              <Text style={styles.googleButtonText}>Continue with Google</Text>
+            </TouchableOpacity>
+
+            <TouchableOpacity
+              style={styles.adminLink}
+              onPress={() => navigation.navigate('Login')}
+            >
+              <Text style={styles.adminLinkText}>Admin Login</Text>
+            </TouchableOpacity>
+          </>
         )}
       </View>
 
@@ -179,6 +188,15 @@ const styles = StyleSheet.create({
     fontSize: 16,
     color: colors.textDark,
     fontWeight: '500',
+  },
+  adminLink: {
+    marginTop: 24,
+    alignItems: 'center',
+  },
+  adminLinkText: {
+    color: colors.textMuted,
+    fontSize: 14,
+    fontWeight: 'bold',
   },
   terms: {
     fontSize: 12,

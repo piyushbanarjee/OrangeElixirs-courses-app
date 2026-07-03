@@ -10,6 +10,8 @@ import {
   Alert
 } from 'react-native';
 import { Video, ResizeMode } from 'expo-av';
+import * as FileSystem from 'expo-file-system/legacy';
+import * as Sharing from 'expo-sharing';
 import { colors } from '../theme/colors';
 
 const { width } = Dimensions.get('window');
@@ -113,6 +115,26 @@ export default function CoursePlayerScreen({ route, navigation }) {
     return `${m}:${s < 10 ? '0' : ''}${s}`;
   };
 
+  const handleDownloadPdf = async (pdfUrl) => {
+    if (!pdfUrl) return;
+    try {
+      Alert.alert('Downloading...', 'Please wait while the PDF is downloaded.');
+      const fileName = pdfUrl.substring(pdfUrl.lastIndexOf('/') + 1) || 'study_notes.pdf';
+      const fileUri = `${FileSystem.documentDirectory}${fileName}`;
+      
+      const { uri } = await FileSystem.downloadAsync(pdfUrl, fileUri);
+      
+      if (await Sharing.isAvailableAsync()) {
+        await Sharing.shareAsync(uri);
+      } else {
+        Alert.alert('Download Complete', `Saved to ${uri}`);
+      }
+    } catch (err) {
+      console.error(err);
+      Alert.alert('Download Failed', err.message);
+    }
+  };
+
   const renderProgressBar = () => {
     const progressPercent = status.durationMillis ? (status.positionMillis / status.durationMillis) * 100 : 0;
     return (
@@ -199,7 +221,7 @@ export default function CoursePlayerScreen({ route, navigation }) {
           <Text style={styles.courseDescription}>{activeCourse.description}</Text>
 
           {activeModule?.pdfUrl && (
-            <TouchableOpacity style={styles.pdfButton} onPress={() => Alert.alert('Downloading PDF...', 'The study notes are opening.')}>
+            <TouchableOpacity style={styles.pdfButton} onPress={() => handleDownloadPdf(activeModule.pdfUrl)}>
               <Text style={styles.pdfButtonText}>📄 Open Study Notes (PDF)</Text>
             </TouchableOpacity>
           )}

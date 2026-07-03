@@ -17,8 +17,8 @@ service cloud.firestore {
     
     function isAdmin() {
       return isAuthenticated() && 
-        exists(/databases/$(database)/documents/users/$(request.auth.uid)) && 
-        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.isAdmin == true;
+        exists(/databases/$(database)/documents/admin_users/$(request.auth.token.email.lower())) && 
+        get(/databases/$(database)/documents/admin_users/$(request.auth.token.email.lower())).data.active == true;
     }
 
     // 1. Users Profile
@@ -26,6 +26,12 @@ service cloud.firestore {
       allow read: if isAuthenticated();
       // Allow self-registration or admin edits
       allow write: if isAuthenticated() && (request.auth.uid == userId || isAdmin());
+    }
+
+    // 1.5 Admin Users Directory
+    match /admin_users/{email} {
+      allow read: if isAuthenticated();
+      allow write: if isAdmin();
     }
 
     // 2. Premium Users Subscriptions

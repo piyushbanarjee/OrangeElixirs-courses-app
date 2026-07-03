@@ -10,6 +10,8 @@ import {
   TextInput,
   Alert
 } from 'react-native';
+import * as DocumentPicker from 'expo-document-picker';
+import * as FileSystem from 'expo-file-system/legacy';
 import { db } from '../config/firebase';
 import { doc, updateDoc } from 'firebase/firestore';
 import { colors } from '../theme/colors';
@@ -73,25 +75,69 @@ export default function CourseManagerScreen({ route, navigation }) {
     saveModulesToFirestore(updatedModules);
   };
 
-  const simulateVideoUpload = () => {
-    setIsUploadingVideo(true);
-    // Simulate Bunny.net Stream API upload
-    setTimeout(() => {
-      // Use a sample reliable mp4 URL for testing video playback
-      setNewVideoUrl('https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/BigBuckBunny.mp4');
-      setIsUploadingVideo(false);
-      Alert.alert('Success', 'Video uploaded to Bunny.net successfully!');
-    }, 2000);
+  const uploadToBunny = async (fileUri, fileName, mimeType) => {
+    const storageZone = process.env.EXPO_PUBLIC_BUNNY_STORAGE_ZONE;
+    const accessKey = process.env.EXPO_PUBLIC_BUNNY_STORAGE_PASSWORD;
+    const pullZone = process.env.EXPO_PUBLIC_BUNNY_PULL_ZONE_URL;
+
+    if (!storageZone || !accessKey || !pullZone) {
+      throw new Error('Bunny.net credentials are not configured in .env');
+    }
+
+    const uniqueFileName = `${Date.now()}_${fileName.replace(/[^a-zA-Z0-9.-]/g, '_')}`;
+    const uploadUrl = `https://storage.bunnycdn.com/${storageZone}/${uniqueFileName}`;
+    
+    const response = await FileSystem.uploadAsync(uploadUrl, fileUri, {
+      httpMethod: 'PUT',
+      headers: {
+        AccessKey: accessKey,
+        'Content-Type': mimeType || 'application/octet-stream',
+      },
+    });
+
+    if (response.status === 201 || response.status === 200) {
+      return `${pullZone}/${uniqueFileName}`;
+    } else {
+      throw new Error(`Upload failed with status ${response.status}`);
+    }
   };
 
-  const simulatePdfUpload = () => {
-    setIsUploadingPdf(true);
-    // Simulate picking a file and uploading to Firebase Storage
-    setTimeout(() => {
-      setNewPdfUrl('https://firebasestorage.googleapis.com/.../dummy-notes.pdf');
+  const handleVideoUpload = async () => {
+    try {
+      const result = await DocumentPicker.getDocumentAsync({ type: 'video/*' });
+      if (result.canceled) return;
+      
+      setIsUploadingVideo(true);
+      const asset = result.assets[0];
+      const uploadedUrl = await uploadToBunny(asset.uri, asset.name, asset.mimeType);
+      
+      setNewVideoUrl(uploadedUrl);
+      Alert.alert('Success', 'Video uploaded to Bunny.net successfully!');
+    } catch (err) {
+      console.error(err);
+      Alert.alert('Upload Failed', err.message);
+    } finally {
+      setIsUploadingVideo(false);
+    }
+  };
+
+  const handlePdfUpload = async () => {
+    try {
+      const result = await DocumentPicker.getDocumentAsync({ type: 'application/pdf' });
+      if (result.canceled) return;
+      
+      setIsUploadingPdf(true);
+      const asset = result.assets[0];
+      const uploadedUrl = await uploadToBunny(asset.uri, asset.name, asset.mimeType);
+      
+      setNewPdfUrl(uploadedUrl);
+      Alert.alert('Success', 'PDF uploaded to Bunny.net successfully!');
+    } catch (err) {
+      console.error(err);
+      Alert.alert('Upload Failed', err.message);
+    } finally {
       setIsUploadingPdf(false);
-      Alert.alert('Success', 'PDF attached successfully!');
-    }, 1500);
+    }
   };
 
   const renderModule = ({ item, index }) => (
@@ -184,7 +230,7 @@ export default function CourseManagerScreen({ route, navigation }) {
                 ) : (
                   <TouchableOpacity 
                     style={styles.attachButton}
-                    onPress={simulateVideoUpload}
+                    onPress={handleVideoUpload}
                     disabled={isUploadingVideo}
                   >
                     <Text style={styles.attachButtonText}>
@@ -202,7 +248,7 @@ export default function CourseManagerScreen({ route, navigation }) {
               ) : (
                 <TouchableOpacity 
                   style={styles.attachButton}
-                  onPress={simulatePdfUpload}
+                  onPress={handlePdfUpload}
                   disabled={isUploadingPdf}
                 >
                   <Text style={styles.attachButtonText}>

@@ -7,11 +7,16 @@ import {
   ScrollView,
   SafeAreaView,
   Dimensions,
-  Alert
+  useWindowDimensions,
+  Alert,
+  Modal,
+  StatusBar
 } from 'react-native';
 import { Video, ResizeMode } from 'expo-av';
 import * as FileSystem from 'expo-file-system/legacy';
 import * as Sharing from 'expo-sharing';
+import * as ScreenOrientation from 'expo-screen-orientation';
+import * as NavigationBar from 'expo-navigation-bar';
 import { colors } from '../theme/colors';
 
 const { width } = Dimensions.get('window');
@@ -55,27 +60,47 @@ export default function CoursePlayerScreen({ route, navigation }) {
     modules: course?.modules && course.modules.length > 0 ? course.modules : getModulesByCategory(course?.category || 'FOUNDATION'),
   };
 
+  const { width: windowWidth, height: windowHeight } = useWindowDimensions();
   const [activeModule, setActiveModule] = useState(activeCourse.modules[0]);
 
   // Video Player States
   const videoRef = useRef(null);
   const [status, setStatus] = useState({});
   const [showControls, setShowControls] = useState(true);
+  
+  // YouTube-style states
+  const [playbackRate, setPlaybackRate] = useState(1.0);
+  const [isMuted, setIsMuted] = useState(false);
+  const [showSpeedMenu, setShowSpeedMenu] = useState(false);
+  const [isHolding2x, setIsHolding2x] = useState(false);
+  const [skipText, setSkipText] = useState(null); // e.g., '+10s' or '-10s'
+  const [isFullscreen, setIsFullscreen] = useState(false);
+
   let controlsTimeout = useRef(null);
+  let skipTextTimeout = useRef(null);
 
   const completedCount = activeCourse.modules.filter(m => m.completed).length;
   const progress = Math.round((completedCount / activeCourse.modules.length) * 100);
 
   // Auto-hide controls
   useEffect(() => {
-    if (showControls) {
+    if (showControls && !showSpeedMenu) {
       if (controlsTimeout.current) clearTimeout(controlsTimeout.current);
-      controlsTimeout.current = setTimeout(() => setShowControls(false), 3000);
+      controlsTimeout.current = setTimeout(() => setShowControls(false), 3500);
     }
     return () => {
       if (controlsTimeout.current) clearTimeout(controlsTimeout.current);
     };
-  }, [showControls, status.isPlaying]);
+  }, [showControls, status.isPlaying, showSpeedMenu]);
+
+  // Reset orientation and UI bars when unmounting
+  useEffect(() => {
+    return () => {
+      ScreenOrientation.lockAsync(ScreenOrientation.OrientationLock.PORTRAIT_UP);
+      StatusBar.setHidden(false);
+      NavigationBar.setVisibilityAsync("visible");
+    };
+  }, []);
 
   const handlePlayPause = async () => {
     if (!videoRef.current) return;
@@ -94,17 +119,73 @@ export default function CoursePlayerScreen({ route, navigation }) {
   };
 
   let lastTapTime = 0;
-  const handleDoubleTap = async (direction) => {
+  const handleTap = (direction) => {
     const now = Date.now();
     if (now - lastTapTime < 300) {
       // Double tap detected
-      if (!videoRef.current || !status.positionMillis) return;
-      let newPos = status.positionMillis + (direction === 'forward' ? 10000 : -10000);
-      newPos = Math.max(0, Math.min(newPos, status.durationMillis || 0));
-      await videoRef.current.setPositionAsync(newPos);
+      handleDoubleTap(direction);
+    } else {
+      // Single tap: toggle controls
+      setShowControls(!showControls);
     }
     lastTapTime = now;
+  };
+
+  const handleDoubleTap = async (direction) => {
+    if (!videoRef.current || !status.positionMillis) return;
+    let newPos = status.positionMillis + (direction === 'forward' ? 10000 : -10000);
+    newPos = Math.max(0, Math.min(newPos, status.durationMillis || 0));
+    await videoRef.current.setPositionAsync(newPos);
+    
+    // Show visual feedback
+    setSkipText(direction === 'forward' ? '⏩ +10s' : '⏪ -10s');
+    if (skipTextTimeout.current) clearTimeout(skipTextTimeout.current);
+    skipTextTimeout.current = setTimeout(() => setSkipText(null), 1000);
+    
     setShowControls(true);
+  };
+
+  const handleLongPressIn = async () => {
+    if (!videoRef.current) return;
+    setIsHolding2x(true);
+    await videoRef.current.setRateAsync(2.0, true);
+  };
+
+  const handleLongPressOut = async () => {
+    if (isHolding2x && videoRef.current) {
+      setIsHolding2x(false);
+      await videoRef.current.setRateAsync(playbackRate, true);
+    }
+  };
+
+  const handleMute = async () => {
+    if (!videoRef.current) return;
+    const newMuted = !isMuted;
+    setIsMuted(newMuted);
+    await videoRef.current.setIsMutedAsync(newMuted);
+  };
+
+  const handleFullscreen = async () => {
+    const newIsFullscreen = !isFullscreen;
+    setIsFullscreen(newIsFullscreen);
+    
+    if (newIsFullscreen) {
+      StatusBar.setHidden(true);
+      await NavigationBar.setVisibilityAsync("hidden");
+      await NavigationBar.setBehaviorAsync("overlay-swipe");
+      await ScreenOrientation.lockAsync(ScreenOrientation.OrientationLock.LANDSCAPE);
+    } else {
+      StatusBar.setHidden(false);
+      await NavigationBar.setVisibilityAsync("visible");
+      await ScreenOrientation.lockAsync(ScreenOrientation.OrientationLock.PORTRAIT_UP);
+    }
+  };
+
+  const changeSpeed = async (rate) => {
+    if (!videoRef.current) return;
+    setPlaybackRate(rate);
+    await videoRef.current.setRateAsync(rate, true);
+    setShowSpeedMenu(false);
   };
 
   const formatTime = (millis) => {
@@ -145,8 +226,7 @@ export default function CoursePlayerScreen({ route, navigation }) {
           activeOpacity={1}
           onPress={(e) => {
             const { locationX } = e.nativeEvent;
-            // Rough approximation of width
-            const barWidth = width - 100; 
+            const barWidth = windowWidth - 140; // Adjusted for new icons
             const seekPercent = Math.max(0, Math.min((locationX / barWidth) * 100, 100));
             handleSeek(seekPercent);
           }}
@@ -162,19 +242,20 @@ export default function CoursePlayerScreen({ route, navigation }) {
 
   return (
     <SafeAreaView style={styles.container}>
-      <TouchableOpacity style={styles.backButton} onPress={() => navigation.goBack()}>
-        <Text style={styles.backText}>← Back</Text>
-      </TouchableOpacity>
+      {!isFullscreen && (
+        <TouchableOpacity style={styles.backButton} onPress={() => navigation.goBack()}>
+          <Text style={styles.backText}>← Back</Text>
+        </TouchableOpacity>
+      )}
 
-      <ScrollView showsVerticalScrollIndicator={false}>
+      <ScrollView showsVerticalScrollIndicator={false} scrollEnabled={!isFullscreen}>
         {/* Custom Video Player */}
-        <View style={styles.videoContainer}>
+        <View style={[
+          isFullscreen ? styles.videoContainerFullscreen : styles.videoContainer,
+          isFullscreen && { width: windowWidth, height: windowHeight }
+        ]}>
           {activeModule.videoUrl ? (
-            <TouchableOpacity 
-              activeOpacity={1} 
-              style={styles.videoTouchable}
-              onPress={() => setShowControls(true)}
-            >
+            <View style={styles.videoTouchable}>
               <Video
                 ref={videoRef}
                 style={styles.video}
@@ -183,29 +264,69 @@ export default function CoursePlayerScreen({ route, navigation }) {
                 onPlaybackStatusUpdate={setStatus}
               />
               
+              {/* Always present Tap Zones for Skip and Speed */}
+              <View style={styles.tapZones}>
+                <TouchableOpacity 
+                  style={styles.tapZone} 
+                  onPress={() => handleTap('backward')} 
+                  onLongPress={handleLongPressIn}
+                  onPressOut={handleLongPressOut}
+                  activeOpacity={1} 
+                />
+                <TouchableOpacity 
+                  style={styles.tapZone} 
+                  onPress={() => handleTap('forward')} 
+                  onLongPress={handleLongPressIn}
+                  onPressOut={handleLongPressOut}
+                  activeOpacity={1} 
+                />
+              </View>
+
               {/* Overlay Controls */}
               {showControls && (
-                <View style={styles.controlsOverlay}>
-                  {/* Double Tap Zones */}
-                  <View style={styles.tapZones}>
-                    <TouchableOpacity style={styles.tapZone} onPress={() => handleDoubleTap('backward')} activeOpacity={1} />
-                    <TouchableOpacity style={styles.tapZone} onPress={() => handleDoubleTap('forward')} activeOpacity={1} />
-                  </View>
+                <View style={styles.controlsOverlay} pointerEvents="box-none">
+                  {/* Dark Background Overlay */}
+                  <View style={styles.overlayBackground} pointerEvents="none" />
                   
-                  {/* Play/Pause Button */}
-                  <View style={styles.centerControls} pointerEvents="box-none">
-                    <TouchableOpacity onPress={handlePlayPause} style={styles.playPauseBtn}>
-                      <Text style={[styles.playPauseText, status.isPlaying ? styles.pauseText : null]}>{status.isPlaying ? '❚❚' : '▶'}</Text>
+                  {/* Top Bar (Speed & Mute) */}
+                  <View style={styles.topControls} pointerEvents="box-none">
+                    <TouchableOpacity onPress={handleMute} style={styles.iconButton}>
+                      <Text style={styles.iconText}>{isMuted ? '🔇' : '🔊'}</Text>
+                    </TouchableOpacity>
+                    <TouchableOpacity onPress={() => setShowSpeedMenu(true)} style={styles.speedButton}>
+                      <Text style={styles.speedText}>{playbackRate}x</Text>
                     </TouchableOpacity>
                   </View>
+                  
+                  {/* Center Controls (Play/Pause & Feedback) */}
+                  <View style={styles.centerControls} pointerEvents="box-none">
+                    {skipText ? (
+                      <View style={styles.feedbackBadge}>
+                        <Text style={styles.feedbackText}>{skipText}</Text>
+                      </View>
+                    ) : isHolding2x ? (
+                      <View style={styles.feedbackBadge}>
+                        <Text style={styles.feedbackText}>⏩ 2X Speed</Text>
+                      </View>
+                    ) : (
+                      <TouchableOpacity onPress={handlePlayPause} style={styles.playPauseBtn}>
+                        <Text style={[styles.playPauseText, status.isPlaying ? styles.pauseText : null]}>
+                          {status.isPlaying ? '❚❚' : '▶'}
+                        </Text>
+                      </TouchableOpacity>
+                    )}
+                  </View>
 
-                  {/* Seek Bar & Time */}
-                  <View style={styles.bottomControls}>
+                  {/* Bottom Controls (Progress & Fullscreen) */}
+                  <View style={styles.bottomControls} pointerEvents="box-none">
                     {renderProgressBar()}
+                    <TouchableOpacity onPress={handleFullscreen} style={styles.iconButton}>
+                      <Text style={styles.iconText}>⛶</Text>
+                    </TouchableOpacity>
                   </View>
                 </View>
               )}
-            </TouchableOpacity>
+            </View>
           ) : (
             <View style={styles.videoPlaceholder}>
               <Text style={styles.playIcon}>▶</Text>
@@ -214,6 +335,31 @@ export default function CoursePlayerScreen({ route, navigation }) {
             </View>
           )}
         </View>
+
+        {/* Speed Menu Modal */}
+        <Modal
+          visible={showSpeedMenu}
+          transparent={true}
+          animationType="fade"
+          onRequestClose={() => setShowSpeedMenu(false)}
+        >
+          <TouchableOpacity style={styles.modalOverlay} onPress={() => setShowSpeedMenu(false)}>
+            <View style={styles.speedMenu}>
+              <Text style={styles.speedMenuTitle}>Playback Speed</Text>
+              {[0.5, 0.75, 1.0, 1.25, 1.5, 2.0].map((rate) => (
+                <TouchableOpacity 
+                  key={rate} 
+                  style={styles.speedOption}
+                  onPress={() => changeSpeed(rate)}
+                >
+                  <Text style={[styles.speedOptionText, playbackRate === rate && styles.speedOptionActive]}>
+                    {rate}x {playbackRate === rate && '✓'}
+                  </Text>
+                </TouchableOpacity>
+              ))}
+            </View>
+          </TouchableOpacity>
+        </Modal>
 
         {/* Course Info */}
         <View style={styles.courseInfo}>
@@ -271,13 +417,28 @@ const styles = StyleSheet.create({
   backText: { fontSize: 16, color: colors.primary, fontWeight: '600' },
   
   // Custom Player Styles
-  videoContainer: { width: '100%', height: 220, backgroundColor: '#000' },
+  videoContainer: { width: '100%', height: 220, backgroundColor: '#000', zIndex: 1 },
+  videoContainerFullscreen: {
+    ...StyleSheet.absoluteFillObject,
+    backgroundColor: '#000',
+    zIndex: 9999,
+    elevation: 9999,
+  },
   videoTouchable: { flex: 1 },
   video: { width: '100%', height: '100%' },
   controlsOverlay: {
     ...StyleSheet.absoluteFillObject,
-    backgroundColor: 'rgba(0,0,0,0.4)',
     justifyContent: 'space-between'
+  },
+  overlayBackground: {
+    ...StyleSheet.absoluteFillObject,
+    backgroundColor: 'rgba(0,0,0,0.4)',
+  },
+  topControls: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    padding: 10,
+    zIndex: 10,
   },
   tapZones: {
     ...StyleSheet.absoluteFillObject,
@@ -287,7 +448,8 @@ const styles = StyleSheet.create({
   centerControls: {
     ...StyleSheet.absoluteFillObject,
     alignItems: 'center',
-    justifyContent: 'center'
+    justifyContent: 'center',
+    zIndex: 5,
   },
   playPauseBtn: {
     width: 60, height: 60, borderRadius: 30,
@@ -296,12 +458,22 @@ const styles = StyleSheet.create({
   },
   playPauseText: { color: '#FFF', fontSize: 28, marginLeft: 4 },
   pauseText: { marginLeft: 0, fontSize: 24 },
+  feedbackBadge: {
+    backgroundColor: 'rgba(0,0,0,0.7)',
+    paddingHorizontal: 16,
+    paddingVertical: 8,
+    borderRadius: 20,
+  },
+  feedbackText: { color: '#FFF', fontSize: 14, fontWeight: 'bold' },
   bottomControls: {
-    position: 'absolute', bottom: 0, left: 0, right: 0,
-    padding: 10, paddingBottom: 15
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    padding: 10, paddingBottom: 15,
+    zIndex: 10,
   },
   videoProgressContainer: {
-    flexDirection: 'row', alignItems: 'center', gap: 10
+    flexDirection: 'row', alignItems: 'center', gap: 10, flex: 1, marginRight: 10
   },
   videoTimeText: { color: '#FFF', fontSize: 12, width: 35, textAlign: 'center' },
   videoProgressBar: {
@@ -314,6 +486,37 @@ const styles = StyleSheet.create({
   videoProgressFill: {
     height: 4, backgroundColor: colors.primary, borderRadius: 2
   },
+  iconButton: {
+    width: 36, height: 36,
+    alignItems: 'center', justifyContent: 'center',
+  },
+  iconText: { fontSize: 20, color: '#FFF' },
+  speedButton: {
+    backgroundColor: 'rgba(0,0,0,0.6)',
+    paddingHorizontal: 10, paddingVertical: 4,
+    borderRadius: 12,
+    alignItems: 'center', justifyContent: 'center'
+  },
+  speedText: { color: '#FFF', fontSize: 12, fontWeight: 'bold' },
+
+  // Modal Styles
+  modalOverlay: {
+    flex: 1, backgroundColor: 'rgba(0,0,0,0.5)',
+    justifyContent: 'center', alignItems: 'center'
+  },
+  speedMenu: {
+    backgroundColor: colors.white,
+    borderRadius: 12, width: 200, padding: 16,
+  },
+  speedMenuTitle: {
+    fontSize: 16, fontWeight: 'bold', color: colors.textDark,
+    marginBottom: 12, textAlign: 'center'
+  },
+  speedOption: {
+    paddingVertical: 12, borderBottomWidth: 1, borderBottomColor: '#F0F0F0'
+  },
+  speedOptionText: { fontSize: 16, color: colors.textDark, textAlign: 'center' },
+  speedOptionActive: { color: colors.primary, fontWeight: 'bold' },
 
   videoPlaceholder: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: 8 },
   playIcon: { fontSize: 48, color: '#FFF' },

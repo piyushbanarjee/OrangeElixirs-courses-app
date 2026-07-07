@@ -115,13 +115,6 @@ export default function SignUpScreen({ navigation }) {
               <Text style={styles.googleLogo}>G</Text>
               <Text style={styles.googleButtonText}>Continue with Google</Text>
             </TouchableOpacity>
-
-            <TouchableOpacity
-              style={styles.adminLink}
-              onPress={() => navigation.navigate('Login')}
-            >
-              <Text style={styles.adminLinkText}>Admin Login</Text>
-            </TouchableOpacity>
           </>
         )}
       </View>

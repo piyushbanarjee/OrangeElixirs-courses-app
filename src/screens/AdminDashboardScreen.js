@@ -52,6 +52,12 @@ export default function AdminDashboardScreen({ navigation }) {
   const [courseDesc, setCourseDesc] = useState('');
   const [courseIsPremium, setCourseIsPremium] = useState(true);
 
+  // First Module Fields (Required for new courses)
+  const [firstModuleTitle, setFirstModuleTitle] = useState('');
+  const [firstModuleDuration, setFirstModuleDuration] = useState('');
+  const [firstModuleVideoUrl, setFirstModuleVideoUrl] = useState('');
+  const [firstModulePdfUrl, setFirstModulePdfUrl] = useState('');
+
   // Selected Course for Module Management
   const [selectedCourse, setSelectedCourse] = useState(null);
   const [moduleModalVisible, setModuleModalVisible] = useState(false);
@@ -177,7 +183,53 @@ export default function AdminDashboardScreen({ navigation }) {
       const q = query(collection(db, 'reports'));
       const snapshot = await getDocs(q);
       const repList = [];
-      snapshot.forEach(d => repList.push({ id: d.id, ...d.data() }));
+      
+      for (const docSnap of snapshot.docs) {
+        const data = docSnap.data();
+        let reportedUsername = data.reportedUsername || '';
+        let reportedUserEmail = data.reportedUserEmail || '';
+        let content = data.content || '';
+        let postId = data.postId || '';
+
+        // Resolve missing fields for older reports
+        if (!reportedUserEmail || !content) {
+          try {
+            if (data.type === 'post') {
+              const postDoc = await getDoc(doc(db, 'forum_posts', data.targetId));
+              if (postDoc.exists()) {
+                const postData = postDoc.data();
+                reportedUsername = postData.username || '';
+                reportedUserEmail = postData.authorEmail || '';
+                content = `${postData.title}: ${postData.preview}`;
+                postId = postDoc.id;
+              }
+            } else {
+              // It is a comment/reply. Since we don't have the parent postId for very old comments,
+              // we can try fetching if postId exists in the document.
+              if (data.postId) {
+                const commentDoc = await getDoc(doc(db, 'forum_posts', data.postId, 'comments', data.targetId));
+                if (commentDoc.exists()) {
+                  const commentData = commentDoc.data();
+                  reportedUsername = commentData.username || '';
+                  reportedUserEmail = commentData.authorEmail || '';
+                  content = commentData.text || commentData.content || '';
+                }
+              }
+            }
+          } catch (err) {
+            console.log('Error resolving report details:', err);
+          }
+        }
+
+        repList.push({
+          id: docSnap.id,
+          ...data,
+          reportedUsername: reportedUsername || 'Unknown User',
+          reportedUserEmail: reportedUserEmail || 'No email',
+          content: content || '(Content deleted or unavailable)',
+          postId: postId
+        });
+      }
       setReports(repList);
     } catch (e) {
       console.log('Error fetching reports', e);
@@ -237,6 +289,35 @@ export default function AdminDashboardScreen({ navigation }) {
     }
   };
 
+  // Bunny Deletion Handler
+  const deleteFromBunny = async (fileUrl) => {
+    if (!fileUrl) return;
+    const storageZone = process.env.EXPO_PUBLIC_BUNNY_STORAGE_ZONE;
+    const accessKey = process.env.EXPO_PUBLIC_BUNNY_STORAGE_PASSWORD;
+
+    if (!storageZone || !accessKey) {
+      console.log('Bunny credentials not configured for deletion');
+      return;
+    }
+
+    try {
+      const urlParts = fileUrl.split('/');
+      const fileName = urlParts[urlParts.length - 1];
+      if (!fileName) return;
+
+      const deleteUrl = `https://storage.bunnycdn.com/${storageZone}/${fileName}`;
+      await fetch(deleteUrl, {
+        method: 'DELETE',
+        headers: {
+          AccessKey: accessKey,
+        },
+      });
+      console.log(`Deleted ${fileName} from Bunny.net`);
+    } catch (err) {
+      console.error('Failed to delete file from Bunny.net:', err);
+    }
+  };
+
   const handleFileUpload = async (type) => {
     try {
       const fileType = type === 'video' ? 'video/*' : 'application/pdf';
@@ -271,6 +352,10 @@ export default function AdminDashboardScreen({ navigation }) {
     setCourseCategory('FOUNDATION');
     setCourseDesc('');
     setCourseIsPremium(true);
+    setModuleTitle('');
+    setModuleDuration('');
+    setModuleVideoUrl('');
+    setModulePdfUrl('');
     setCourseModalVisible(true);
   };
 
@@ -303,11 +388,23 @@ export default function AdminDashboardScreen({ navigation }) {
         await updateDoc(doc(db, 'courses', editingCourse.id), payload);
         Alert.alert('Success', 'Course updated successfully!');
       } else {
-        // Create new course
+        // Create new course - requires first module/part
+        if (!moduleTitle.trim() || !moduleDuration.trim() || !moduleVideoUrl.trim()) {
+          Alert.alert('Error', 'A new course must have at least one video module. Please fill in the Part 1 fields.');
+          setLoading(false);
+          return;
+        }
         payload.createdAt = new Date().toISOString();
-        payload.modules = [];
+        payload.modules = [{
+          id: Date.now().toString(),
+          title: moduleTitle.trim(),
+          duration: moduleDuration.trim(),
+          videoUrl: moduleVideoUrl.trim(),
+          pdfUrl: modulePdfUrl.trim(),
+          completed: false
+        }];
         await addDoc(collection(db, 'courses'), payload);
-        Alert.alert('Success', 'Course created successfully!');
+        Alert.alert('Success', 'Course and Part 1 created successfully!');
       }
       setCourseModalVisible(false);
       fetchCourses();
@@ -323,6 +420,16 @@ export default function AdminDashboardScreen({ navigation }) {
       { text: 'Cancel', style: 'cancel' },
       { text: 'Delete', style: 'destructive', onPress: async () => {
         try {
+          const courseDoc = await getDoc(doc(db, 'courses', courseId));
+          if (courseDoc.exists()) {
+            const data = courseDoc.data();
+            if (data.modules && data.modules.length > 0) {
+              for (const mod of data.modules) {
+                if (mod.videoUrl) await deleteFromBunny(mod.videoUrl);
+                if (mod.pdfUrl) await deleteFromBunny(mod.pdfUrl);
+              }
+            }
+          }
           await deleteDoc(doc(db, 'courses', courseId));
           Alert.alert('Deleted', 'Course deleted successfully.');
           fetchCourses();
@@ -376,6 +483,12 @@ export default function AdminDashboardScreen({ navigation }) {
       };
 
       if (editingModule) {
+        if (editingModule.videoUrl && editingModule.videoUrl !== moduleVideoUrl.trim()) {
+          await deleteFromBunny(editingModule.videoUrl);
+        }
+        if (editingModule.pdfUrl && editingModule.pdfUrl !== modulePdfUrl.trim()) {
+          await deleteFromBunny(editingModule.pdfUrl);
+        }
         updatedModules = updatedModules.map(m => m.id === editingModule.id ? newModule : m);
       } else {
         updatedModules.push(newModule);
@@ -401,6 +514,11 @@ export default function AdminDashboardScreen({ navigation }) {
       { text: 'Cancel', style: 'cancel' },
       { text: 'Delete', style: 'destructive', onPress: async () => {
         try {
+          const modToDelete = selectedCourse.modules.find(m => m.id === moduleId);
+          if (modToDelete) {
+            if (modToDelete.videoUrl) await deleteFromBunny(modToDelete.videoUrl);
+            if (modToDelete.pdfUrl) await deleteFromBunny(modToDelete.pdfUrl);
+          }
           const updatedModules = selectedCourse.modules.filter(m => m.id !== moduleId);
           await updateDoc(doc(db, 'courses', selectedCourse.id), {
             modules: updatedModules
@@ -757,7 +875,7 @@ export default function AdminDashboardScreen({ navigation }) {
         )}
 
         {/* Tab 1: Course meta list directly (shortcut/CRUD page) */}
-        {activeTab === 'courses' && (
+        {activeTab === 'courses' && !selectedCourse && (
           <View style={styles.content}>
             <View style={styles.sectionHeader}>
               <Text style={styles.subtitle}>All Courses ({courses.length})</Text>
@@ -812,7 +930,6 @@ export default function AdminDashboardScreen({ navigation }) {
 
                   <Text style={styles.reportAuthor}>Reported User: <Text style={styles.boldText}>{report.reportedUsername || report.reportedUserEmail || 'Unknown'}</Text></Text>
                   <Text style={styles.reportContentText} numberOfLines={2}>"{report.content || 'Content not cached'}"</Text>
-                  <Text style={styles.reportReasonText}>Reason: {report.reason || 'None'}</Text>
                   
                   <View style={styles.reportCardActions}>
                     <Text style={styles.tapToViewText}>Tap to Moderate</Text>
@@ -986,57 +1103,124 @@ export default function AdminDashboardScreen({ navigation }) {
         onRequestClose={() => setCourseModalVisible(false)}
       >
         <View style={styles.modalOverlay}>
-          <View style={styles.modalContent}>
-            <Text style={styles.modalTitle}>{editingCourse ? 'Update Course Info' : 'Create Course'}</Text>
-            
-            <Text style={styles.label}>Course Title</Text>
-            <TextInput
-              style={styles.input}
-              placeholder="e.g. Master the Stock Market"
-              placeholderTextColor={colors.textMuted}
-              value={courseTitle}
-              onChangeText={setCourseTitle}
-            />
-
-            <Text style={styles.label}>Category</Text>
-            <TextInput
-              style={styles.input}
-              placeholder="FOUNDATION, STOCKS, INVESTING, RISK"
-              placeholderTextColor={colors.textMuted}
-              value={courseCategory}
-              onChangeText={setCourseCategory}
-            />
-
-            <Text style={styles.label}>Description</Text>
-            <TextInput
-              style={[styles.input, { height: 80, textAlignVertical: 'top' }]}
-              placeholder="What will the students learn?"
-              placeholderTextColor={colors.textMuted}
-              multiline
-              numberOfLines={3}
-              value={courseDesc}
-              onChangeText={setCourseDesc}
-            />
-
-            <View style={styles.switchContainer}>
-              <Text style={styles.label}>Requires Premium Access?</Text>
-              <Switch
-                value={courseIsPremium}
-                onValueChange={setCourseIsPremium}
-                trackColor={{ false: '#ccc', true: colors.primary }}
-                thumbColor={colors.white}
+          <ScrollView contentContainerStyle={styles.modalOverlayScroll} showsVerticalScrollIndicator={false}>
+            <View style={styles.modalContent}>
+              <Text style={styles.modalTitle}>{editingCourse ? 'Update Course Info' : 'Create Course'}</Text>
+              
+              <Text style={styles.label}>Course Title</Text>
+              <TextInput
+                style={styles.input}
+                placeholder="e.g. Master the Stock Market"
+                placeholderTextColor={colors.textMuted}
+                value={courseTitle}
+                onChangeText={setCourseTitle}
               />
-            </View>
 
-            <View style={styles.modalActions}>
-              <TouchableOpacity style={styles.btnSec} onPress={() => setCourseModalVisible(false)}>
-                <Text style={styles.btnSecText}>Cancel</Text>
-              </TouchableOpacity>
-              <TouchableOpacity style={styles.btnPrim} onPress={handleSaveCourse}>
-                <Text style={styles.btnPrimText}>Save Course</Text>
-              </TouchableOpacity>
+              <Text style={styles.label}>Category</Text>
+              <TextInput
+                style={styles.input}
+                placeholder="FOUNDATION, STOCKS, INVESTING, RISK"
+                placeholderTextColor={colors.textMuted}
+                value={courseCategory}
+                onChangeText={setCourseCategory}
+              />
+
+              <Text style={styles.label}>Description</Text>
+              <TextInput
+                style={[styles.input, { height: 80, textAlignVertical: 'top' }]}
+                placeholder="What will the students learn?"
+                placeholderTextColor={colors.textMuted}
+                multiline
+                numberOfLines={3}
+                value={courseDesc}
+                onChangeText={setCourseDesc}
+              />
+
+              <View style={styles.switchContainer}>
+                <Text style={styles.label}>Requires Premium Access?</Text>
+                <Switch
+                  value={courseIsPremium}
+                  onValueChange={setCourseIsPremium}
+                  trackColor={{ false: '#ccc', true: colors.primary }}
+                  thumbColor={colors.white}
+                />
+              </View>
+
+              {!editingCourse && (
+                <View style={{ borderTopWidth: 1, borderTopColor: '#ECECEC', paddingTop: 16, marginTop: 8 }}>
+                  <Text style={[styles.sectionSubtitle, { marginTop: 0 }]}>First Video Part (Required)</Text>
+                  
+                  <Text style={styles.label}>Part 1 Title</Text>
+                  <TextInput
+                    style={styles.input}
+                    placeholder="e.g. What is Money?"
+                    placeholderTextColor={colors.textMuted}
+                    value={moduleTitle}
+                    onChangeText={setModuleTitle}
+                  />
+
+                  <Text style={styles.label}>Part 1 Duration</Text>
+                  <TextInput
+                    style={styles.input}
+                    placeholder="e.g. 5m"
+                    placeholderTextColor={colors.textMuted}
+                    value={moduleDuration}
+                    onChangeText={setModuleDuration}
+                  />
+
+                  <Text style={styles.label}>Upload Video</Text>
+                  {moduleVideoUrl ? (
+                    <View style={{ marginBottom: 12, flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                      <Text style={{ color: '#16A34A', fontWeight: '600', fontSize: 13 }}>✓ Video Uploaded</Text>
+                    </View>
+                  ) : (
+                    <Text style={{ color: '#DC2626', fontWeight: '500', fontSize: 13, marginBottom: 12 }}>No video attached</Text>
+                  )}
+                  <TouchableOpacity 
+                    style={styles.pickerBtn} 
+                    onPress={() => handleFileUpload('video')}
+                    disabled={isUploadingVideo}
+                  >
+                    <Ionicons name="videocam" size={18} color={colors.primary} />
+                    <Text style={styles.pickerBtnText}>
+                      {isUploadingVideo ? 'Uploading video...' : 'Upload Video to Bunny.net'}
+                    </Text>
+                  </TouchableOpacity>
+
+                  <Text style={styles.label}>Upload PDF Notes (Optional)</Text>
+                  {modulePdfUrl ? (
+                    <View style={{ marginBottom: 12, flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                      <Text style={{ color: '#16A34A', fontWeight: '600', fontSize: 13 }}>✓ PDF Attached</Text>
+                      <TouchableOpacity onPress={() => setModulePdfUrl('')} style={{ padding: 2 }}>
+                        <Ionicons name="trash-outline" size={16} color={colors.coral} />
+                      </TouchableOpacity>
+                    </View>
+                  ) : (
+                    <Text style={{ color: '#6B7280', fontWeight: '500', fontSize: 13, marginBottom: 12 }}>No PDF attached</Text>
+                  )}
+                  <TouchableOpacity 
+                    style={styles.pickerBtn} 
+                    onPress={() => handleFileUpload('pdf')}
+                    disabled={isUploadingPdf}
+                  >
+                    <Ionicons name="document-text" size={18} color={colors.primary} />
+                    <Text style={styles.pickerBtnText}>
+                      {isUploadingPdf ? 'Uploading PDF...' : 'Upload PDF to Bunny.net'}
+                    </Text>
+                  </TouchableOpacity>
+                </View>
+              )}
+
+              <View style={styles.modalActions}>
+                <TouchableOpacity style={styles.btnSec} onPress={() => setCourseModalVisible(false)}>
+                  <Text style={styles.btnSecText}>Cancel</Text>
+                </TouchableOpacity>
+                <TouchableOpacity style={styles.btnPrim} onPress={handleSaveCourse}>
+                  <Text style={styles.btnPrimText}>Save Course</Text>
+                </TouchableOpacity>
+              </View>
             </View>
-          </View>
+          </ScrollView>
         </View>
       </Modal>
 
@@ -1070,15 +1254,15 @@ export default function AdminDashboardScreen({ navigation }) {
                 onChangeText={setModuleDuration}
               />
 
-              {/* Video Picker / Input */}
-              <Text style={styles.label}>Video URL (Required)</Text>
-              <TextInput
-                style={styles.input}
-                placeholder="https://..."
-                placeholderTextColor={colors.textMuted}
-                value={moduleVideoUrl}
-                onChangeText={setModuleVideoUrl}
-              />
+              {/* Video Picker */}
+              <Text style={styles.label}>Course Video (Required)</Text>
+              {moduleVideoUrl ? (
+                <View style={{ marginBottom: 12, flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                  <Text style={{ color: '#16A34A', fontWeight: '600', fontSize: 13 }}>✓ Video Uploaded</Text>
+                </View>
+              ) : (
+                <Text style={{ color: '#DC2626', fontWeight: '500', fontSize: 13, marginBottom: 12 }}>No video attached</Text>
+              )}
               <TouchableOpacity 
                 style={styles.pickerBtn} 
                 onPress={() => handleFileUpload('video')}
@@ -1086,19 +1270,22 @@ export default function AdminDashboardScreen({ navigation }) {
               >
                 <Ionicons name="videocam" size={18} color={colors.primary} />
                 <Text style={styles.pickerBtnText}>
-                  {isUploadingVideo ? 'Uploading video...' : 'Or Upload Video file to Bunny.net'}
+                  {isUploadingVideo ? 'Uploading video...' : 'Upload Video to Bunny.net'}
                 </Text>
               </TouchableOpacity>
 
-              {/* PDF Picker / Input */}
-              <Text style={styles.label}>PDF Study Notes URL (Optional)</Text>
-              <TextInput
-                style={styles.input}
-                placeholder="https://..."
-                placeholderTextColor={colors.textMuted}
-                value={modulePdfUrl}
-                onChangeText={setModulePdfUrl}
-              />
+              {/* PDF Picker */}
+              <Text style={styles.label}>Study Notes PDF (Optional)</Text>
+              {modulePdfUrl ? (
+                <View style={{ marginBottom: 12, flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                  <Text style={{ color: '#16A34A', fontWeight: '600', fontSize: 13 }}>✓ PDF Attached</Text>
+                  <TouchableOpacity onPress={() => setModulePdfUrl('')} style={{ padding: 2 }}>
+                    <Ionicons name="trash-outline" size={16} color={colors.coral} />
+                  </TouchableOpacity>
+                </View>
+              ) : (
+                <Text style={{ color: '#6B7280', fontWeight: '500', fontSize: 13, marginBottom: 12 }}>No PDF attached</Text>
+              )}
               <TouchableOpacity 
                 style={styles.pickerBtn} 
                 onPress={() => handleFileUpload('pdf')}
@@ -1106,7 +1293,7 @@ export default function AdminDashboardScreen({ navigation }) {
               >
                 <Ionicons name="document-text" size={18} color={colors.primary} />
                 <Text style={styles.pickerBtnText}>
-                  {isUploadingPdf ? 'Uploading PDF...' : 'Or Upload PDF to Bunny.net'}
+                  {isUploadingPdf ? 'Uploading PDF...' : 'Upload PDF to Bunny.net'}
                 </Text>
               </TouchableOpacity>
 

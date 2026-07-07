@@ -15,49 +15,10 @@ import { doc, getDoc, setDoc, collection, getDocs, query, orderBy } from 'fireba
 import { colors } from '../theme/colors';
 
 
-const FINANCE_COURSES = [
-  {
-    id: '1',
-    title: '💸 Money Basics 101',
-    category: 'FOUNDATION',
-    duration: '15m',
-    progress: 80,
-    isPremium: false,
-    description: 'Learn where money comes from, how banks keep it safe, and the smart way to budget your allowance!',
-  },
-  {
-    id: '2',
-    title: '📈 How Businesses & Stocks Work',
-    category: 'STOCKS',
-    duration: '30m',
-    progress: 0,
-    isPremium: true,
-    description: 'What actually happens when you buy a share of Apple or Disney? Understand company basics made super simple.',
-  },
-  {
-    id: '3',
-    title: '🌱 The Magic of Compound Interest',
-    category: 'INVESTING',
-    duration: '40m',
-    progress: 0,
-    isPremium: true,
-    description: 'Einstein called it the eighth wonder of the world. Learn how to let your money grow by itself over time.',
-  },
-  {
-    id: '4',
-    title: '🛡️ Smart Money Choices & Safety',
-    category: 'RISK',
-    duration: '25m',
-    progress: 0,
-    isPremium: true,
-    description: 'Learn how to spot internet tricks, protect your savings, and manage risks when choosing where to invest.',
-  },
-];
-
 export default function CoursesScreen({ navigation }) {
   const [isSubscribed, setIsSubscribed] = useState(false);
   const [modalVisible, setModalVisible] = useState(false);
-  const [courses, setCourses] = useState(FINANCE_COURSES);
+  const [courses, setCourses] = useState([]);
   const [userProgress, setUserProgress] = useState({});
   const [submitting, setSubmitting] = useState(false);
 
@@ -75,8 +36,7 @@ export default function CoursesScreen({ navigation }) {
         customCourses.push({ id: doc.id, ...doc.data() });
       });
       
-      // Combine custom admin courses with the default mock courses for a full catalog
-      setCourses([...customCourses, ...FINANCE_COURSES]);
+      setCourses(customCourses);
 
       // Fetch user progress for all courses
       const currentUser = auth.currentUser;

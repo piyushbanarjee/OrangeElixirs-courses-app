@@ -55,8 +55,11 @@ export default function ProfileScreen({ navigation }) {
              if (isActive) setUserRole('user');
           }
         } catch (error) {
-          console.error('Profile status read error:', error);
-          Alert.alert('Profile Sync Failed', error.message);
+          console.log('Profile status read error (graceful fallback):', error.message);
+          if (isActive) {
+            setIsSubscribed(false);
+            setUserRole('user');
+          }
         }
       };
       getStatus();

@@ -24,44 +24,14 @@ const { width } = Dimensions.get('window');
 export default function CoursePlayerScreen({ route, navigation }) {
   const { course } = route.params || {};
 
-  const getModulesByCategory = (category) => {
-    switch (category) {
-      case 'STOCKS':
-        return [
-          { id: '1', title: '💼 What is a Business?', duration: '5m', completed: true, videoUrl: 'https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/BigBuckBunny.mp4' },
-          { id: '2', title: '📈 What is a Stock Share?', duration: '7m', completed: false, videoUrl: 'https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/BigBuckBunny.mp4' },
-          { id: '3', title: '🏛️ How Stock Markets Work', duration: '8m', completed: false },
-          { id: '4', title: '📊 Why Stock Prices Change', duration: '10m', completed: false },
-        ];
-      case 'INVESTING':
-        return [
-          { id: '1', title: '🌱 What is Interest?', duration: '8m', completed: false, videoUrl: 'https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/BigBuckBunny.mp4' },
-          { id: '2', title: '💰 Simple vs. Compound Growth', duration: '10m', completed: false },
-        ];
-      case 'RISK':
-        return [
-          { id: '1', title: '🛡️ Spotting Internet Scams', duration: '6m', completed: true, videoUrl: 'https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/BigBuckBunny.mp4' },
-          { id: '2', title: '🔑 Protecting Passwords & PINs', duration: '6m', completed: false },
-        ];
-      case 'FOUNDATION':
-      default:
-        return [
-          { id: '1', title: '💵 What is Money?', duration: '3m', completed: true, videoUrl: 'https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/BigBuckBunny.mp4' },
-          { id: '2', title: '🐷 Why do we save cash?', duration: '4m', completed: true, videoUrl: 'https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/BigBuckBunny.mp4' },
-          { id: '3', title: '🏦 How Banks Keep Money Safe', duration: '4m', completed: false },
-          { id: '4', title: '📝 Your First Allowance Budget', duration: '4m', completed: false },
-        ];
-    }
-  };
-
   const activeCourse = {
-    title: course?.title || '💸 Money Basics 101',
-    description: course?.description || 'Learn where money comes from, how banks keep it safe, and the smart way to budget your allowance!',
-    modules: course?.modules && course.modules.length > 0 ? course.modules : getModulesByCategory(course?.category || 'FOUNDATION'),
+    title: course?.title || 'Course Details',
+    description: course?.description || '',
+    modules: course?.modules || [],
   };
 
   const { width: windowWidth, height: windowHeight } = useWindowDimensions();
-  const [activeModule, setActiveModule] = useState(activeCourse.modules[0]);
+  const [activeModule, setActiveModule] = useState(activeCourse.modules[0] || null);
   const [completedModules, setCompletedModules] = useState([]);
   const [loadingProgress, setLoadingProgress] = useState(true);
 
@@ -266,6 +236,20 @@ export default function CoursePlayerScreen({ route, navigation }) {
       </View>
     );
   };
+
+  if (!activeModule) {
+    return (
+      <SafeAreaView style={styles.container}>
+        <TouchableOpacity style={styles.backButton} onPress={() => navigation.goBack()}>
+          <Text style={styles.backText}>← Back</Text>
+        </TouchableOpacity>
+        <View style={styles.videoPlaceholder}>
+          <Text style={styles.videoTitle}>No modules added yet</Text>
+          <Text style={styles.videoSubtitle}>Check back later for lessons!</Text>
+        </View>
+      </SafeAreaView>
+    );
+  }
 
   return (
     <SafeAreaView style={styles.container}>

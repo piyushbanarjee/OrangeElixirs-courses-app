@@ -25,10 +25,13 @@ export default function LoginScreen({ navigation }) {
       
       const email = userCredential.user.email.toLowerCase();
       
-      // Check if user is an admin
-      const adminDoc = await getDoc(doc(db, 'admin_users', email));
+      // Check if user is an admin or owner from the 'users' collection
+      const userDoc = await getDoc(doc(db, 'users', userCredential.user.uid));
       
-      if (adminDoc.exists() && adminDoc.data().active) {
+      const userData = userDoc.exists() ? userDoc.data() : {};
+      const isAuthorized = userData.role === 'admin' || userData.role === 'owner' || userData.isAdmin === true;
+
+      if (isAuthorized) {
         navigation.replace('AdminDashboard');
       } else {
         await auth.signOut();

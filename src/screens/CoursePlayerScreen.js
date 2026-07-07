@@ -12,11 +12,11 @@ import {
   Modal,
   StatusBar
 } from 'react-native';
-import { Video, ResizeMode } from 'expo-av';
-import * as FileSystem from 'expo-file-system/legacy';
-import * as Sharing from 'expo-sharing';
+import { Video, ResizeMode, Audio, InterruptionModeIOS, InterruptionModeAndroid } from 'expo-av';
 import * as ScreenOrientation from 'expo-screen-orientation';
 import * as NavigationBar from 'expo-navigation-bar';
+import { auth, db } from '../config/firebase';
+import { doc, getDoc, setDoc } from 'firebase/firestore';
 import { colors } from '../theme/colors';
 
 const { width } = Dimensions.get('window');
@@ -62,6 +62,8 @@ export default function CoursePlayerScreen({ route, navigation }) {
 
   const { width: windowWidth, height: windowHeight } = useWindowDimensions();
   const [activeModule, setActiveModule] = useState(activeCourse.modules[0]);
+  const [completedModules, setCompletedModules] = useState([]);
+  const [loadingProgress, setLoadingProgress] = useState(true);
 
   // Video Player States
   const videoRef = useRef(null);
@@ -78,8 +80,28 @@ export default function CoursePlayerScreen({ route, navigation }) {
 
   let controlsTimeout = useRef(null);
   let skipTextTimeout = useRef(null);
+  
+  const courseId = course?.id || 'default_course';
 
-  const completedCount = activeCourse.modules.filter(m => m.completed).length;
+  useEffect(() => {
+    const fetchProgress = async () => {
+      const user = auth.currentUser;
+      if (user) {
+        try {
+          const progressDoc = await getDoc(doc(db, 'users', user.uid, 'user_progress', courseId));
+          if (progressDoc.exists()) {
+            setCompletedModules(progressDoc.data().completedModuleIds || []);
+          }
+        } catch (error) {
+          console.error("Error fetching progress:", error);
+        }
+      }
+      setLoadingProgress(false);
+    };
+    fetchProgress();
+  }, [courseId]);
+
+  const completedCount = completedModules.length;
   const progress = Math.round((completedCount / activeCourse.modules.length) * 100);
 
   // Auto-hide controls
@@ -95,6 +117,23 @@ export default function CoursePlayerScreen({ route, navigation }) {
 
   // Reset orientation and UI bars when unmounting
   useEffect(() => {
+    const configureAudio = async () => {
+      try {
+        await Audio.setAudioModeAsync({
+          allowsRecordingIOS: false,
+          playsInSilentModeIOS: true,
+          staysActiveInBackground: false,
+          shouldDuckAndroid: false, // Don't duck, interrupt/stop other audio
+          playThroughEarpieceAndroid: false,
+          interruptionModeIOS: InterruptionModeIOS.DoNotMix, // Do not mix with other audio sources
+          interruptionModeAndroid: InterruptionModeAndroid.DoNotMix, // Do not mix with other audio sources
+        });
+      } catch (err) {
+        console.error("Audio mode setup error:", err);
+      }
+    };
+    configureAudio();
+
     return () => {
       ScreenOrientation.lockAsync(ScreenOrientation.OrientationLock.PORTRAIT_UP);
       StatusBar.setHidden(false);
@@ -196,24 +235,12 @@ export default function CoursePlayerScreen({ route, navigation }) {
     return `${m}:${s < 10 ? '0' : ''}${s}`;
   };
 
-  const handleDownloadPdf = async (pdfUrl) => {
+  const handleDownloadPdf = (pdfUrl) => {
     if (!pdfUrl) return;
-    try {
-      Alert.alert('Downloading...', 'Please wait while the PDF is downloaded.');
-      const fileName = pdfUrl.substring(pdfUrl.lastIndexOf('/') + 1) || 'study_notes.pdf';
-      const fileUri = `${FileSystem.documentDirectory}${fileName}`;
-      
-      const { uri } = await FileSystem.downloadAsync(pdfUrl, fileUri);
-      
-      if (await Sharing.isAvailableAsync()) {
-        await Sharing.shareAsync(uri);
-      } else {
-        Alert.alert('Download Complete', `Saved to ${uri}`);
-      }
-    } catch (err) {
-      console.error(err);
-      Alert.alert('Download Failed', err.message);
-    }
+    navigation.navigate('PdfViewer', { 
+      pdfUrl, 
+      title: activeModule.title + ' Notes' 
+    });
   };
 
   const renderProgressBar = () => {
@@ -261,7 +288,24 @@ export default function CoursePlayerScreen({ route, navigation }) {
                 style={styles.video}
                 source={{ uri: activeModule.videoUrl }}
                 resizeMode={ResizeMode.CONTAIN}
-                onPlaybackStatusUpdate={setStatus}
+                onPlaybackStatusUpdate={(s) => {
+                  setStatus(s);
+                  // Auto mark complete at 90%
+                  if (s.isLoaded && s.durationMillis) {
+                    const percent = s.positionMillis / s.durationMillis;
+                    if (percent >= 0.9 && !completedModules.includes(activeModule.id)) {
+                      const newCompleted = [...completedModules, activeModule.id];
+                      setCompletedModules(newCompleted);
+                      const user = auth.currentUser;
+                      if (user) {
+                        setDoc(doc(db, 'users', user.uid, 'user_progress', courseId), {
+                          completedModuleIds: newCompleted,
+                          updatedAt: new Date().toISOString()
+                        }, { merge: true }).catch(err => console.error("Error saving progress:", err));
+                      }
+                    }
+                  }
+                }}
               />
               
               {/* Always present Tap Zones for Skip and Speed */}
@@ -392,9 +436,9 @@ export default function CoursePlayerScreen({ route, navigation }) {
               style={[styles.moduleRow, activeModule.id === module.id && styles.moduleRowActive]}
               onPress={() => setActiveModule(module)}
             >
-              <View style={[styles.moduleNumber, module.completed && styles.moduleNumberCompleted]}>
+              <View style={[styles.moduleNumber, completedModules.includes(module.id) && styles.moduleNumberCompleted]}>
                 <Text style={styles.moduleNumberText}>
-                  {module.completed ? '✓' : index + 1}
+                  {completedModules.includes(module.id) ? '✓' : index + 1}
                 </Text>
               </View>
               <View style={styles.moduleInfo}>

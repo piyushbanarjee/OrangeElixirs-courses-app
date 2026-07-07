@@ -17,6 +17,7 @@ import PinLoginScreen from '../screens/PinLoginScreen';
 import CoursePlayerScreen from '../screens/CoursePlayerScreen';
 import AdminDashboardScreen from '../screens/AdminDashboardScreen';
 import CourseManagerScreen from '../screens/CourseManagerScreen';
+import PdfViewerScreen from '../screens/PdfViewerScreen';
 import {colors} from '../theme/colors';
 
 
@@ -66,6 +67,17 @@ export default function AppNavigator(){
                 <Stack.Screen name="CoursePlayer" component={CoursePlayerScreen} />
                 <Stack.Screen name="AdminDashboard" component={AdminDashboardScreen} />
                 <Stack.Screen name="CourseManager" component={CourseManagerScreen} />
+                <Stack.Screen 
+                    name="PdfViewer" 
+                    component={PdfViewerScreen} 
+                    options={({ route }) => ({ 
+                        headerShown: true, 
+                        title: route.params?.title || 'Notes',
+                        headerStyle: { backgroundColor: colors.white },
+                        headerTintColor: colors.primary,
+                        headerTitleStyle: { fontWeight: 'bold' }
+                    })} 
+                />
             </Stack.Navigator>
         </NavigationContainer>
     );

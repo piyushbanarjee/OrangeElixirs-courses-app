@@ -17,22 +17,31 @@ service cloud.firestore {
     
     function isAdmin() {
       return isAuthenticated() && 
-        exists(/databases/$(database)/documents/admin_users/$(request.auth.token.email.lower())) && 
-        get(/databases/$(database)/documents/admin_users/$(request.auth.token.email.lower())).data.active == true;
+        exists(/databases/$(database)/documents/users/$(request.auth.uid)) && (
+          get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'admin' || 
+          get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'owner' || 
+          get(/databases/$(database)/documents/users/$(request.auth.uid)).data.isAdmin == true
+        );
     }
 
     // 1. Users Profile
     match /users/{userId} {
       allow read: if isAuthenticated();
-      // Allow self-registration or admin edits
       allow write: if isAuthenticated() && (request.auth.uid == userId || isAdmin());
+      
+      // Progress trackers
+      match /user_progress/{courseId} {
+        allow read, write: if isAuthenticated() && request.auth.uid == userId;
+      }
+      
+      // Notifications
+      match /notifications/{notificationId} {
+        allow read: if isAuthenticated() && request.auth.uid == userId;
+        allow write: if isAdmin();
+      }
     }
 
-    // 1.5 Admin Users Directory
-    match /admin_users/{email} {
-      allow read: if isAuthenticated();
-      allow write: if isAdmin();
-    }
+
 
     // 2. Premium Users Subscriptions
     match /premium_users/{email} {
@@ -45,11 +54,12 @@ service cloud.firestore {
     match /courses/{courseId} {
       allow read: if isAuthenticated();
       allow write: if isAdmin();
-      
-      // Progress trackers inside course
-      match /progress/{userId} {
-        allow read, write: if isAuthenticated() && request.auth.uid == userId;
-      }
+    }
+
+    // Reports collection
+    match /reports/{reportId} {
+      allow create: if isAuthenticated();
+      allow read, update, delete: if isAdmin();
     }
 
     // 4. Forum Discussion board

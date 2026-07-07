@@ -58,6 +58,7 @@ export default function CoursesScreen({ navigation }) {
   const [isSubscribed, setIsSubscribed] = useState(false);
   const [modalVisible, setModalVisible] = useState(false);
   const [courses, setCourses] = useState(FINANCE_COURSES);
+  const [userProgress, setUserProgress] = useState({});
   const [submitting, setSubmitting] = useState(false);
 
   useEffect(() => {
@@ -76,6 +77,18 @@ export default function CoursesScreen({ navigation }) {
       
       // Combine custom admin courses with the default mock courses for a full catalog
       setCourses([...customCourses, ...FINANCE_COURSES]);
+
+      // Fetch user progress for all courses
+      const currentUser = auth.currentUser;
+      if (currentUser) {
+        const progressQ = query(collection(db, 'users', currentUser.uid, 'user_progress'));
+        const progressSnap = await getDocs(progressQ);
+        const progressMap = {};
+        progressSnap.forEach((doc) => {
+          progressMap[doc.id] = doc.data().completedModuleIds || [];
+        });
+        setUserProgress(progressMap);
+      }
     } catch (err) {
       console.error('Error loading courses:', err);
       Alert.alert('Database Connection Failed', err.message);
@@ -125,6 +138,13 @@ export default function CoursesScreen({ navigation }) {
 
   const renderCourse = ({ item }) => {
     const locked = item.isPremium && !isSubscribed;
+    
+    // Calculate progress
+    let calculatedProgress = item.progress || 0;
+    if (item.modules && item.modules.length > 0) {
+      const completedModuleIds = userProgress[item.id] || [];
+      calculatedProgress = Math.round((completedModuleIds.length / item.modules.length) * 100);
+    }
 
     return (
       <TouchableOpacity
@@ -157,13 +177,13 @@ export default function CoursesScreen({ navigation }) {
           </View>
           <Text style={styles.description}>{item.description}</Text>
           
-          {!locked && item.progress > 0 && (
+          {!locked && calculatedProgress > 0 && (
             <View style={styles.progressContainer}>
               <Text style={styles.progressLabel}>
-                Progress <Text style={styles.progressPercent}>{item.progress}%</Text>
+                Progress <Text style={styles.progressPercent}>{calculatedProgress}%</Text>
               </Text>
               <View style={styles.progressBar}>
-                <View style={[styles.progressFill, { width: `${item.progress}%` }]} />
+                <View style={[styles.progressFill, { width: `${calculatedProgress}%` }]} />
               </View>
             </View>
           )}

@@ -12,8 +12,9 @@ import {
 } from 'react-native';
 import * as DocumentPicker from 'expo-document-picker';
 import * as FileSystem from 'expo-file-system/legacy';
+import { Video } from 'expo-av';
 import { db } from '../config/firebase';
-import { doc, updateDoc } from 'firebase/firestore';
+import { doc, updateDoc, deleteDoc } from 'firebase/firestore';
 import { colors } from '../theme/colors';
 
 export default function CourseManagerScreen({ route, navigation }) {
@@ -29,6 +30,7 @@ export default function CourseManagerScreen({ route, navigation }) {
   const [isUploadingPdf, setIsUploadingPdf] = useState(false);
   const [newVideoUrl, setNewVideoUrl] = useState('');
   const [isUploadingVideo, setIsUploadingVideo] = useState(false);
+  const [selectedLocalVideoUri, setSelectedLocalVideoUri] = useState(null);
 
   const [isSavingModule, setIsSavingModule] = useState(false);
 
@@ -109,6 +111,10 @@ export default function CourseManagerScreen({ route, navigation }) {
       
       setIsUploadingVideo(true);
       const asset = result.assets[0];
+      
+      // Mount local video to get duration
+      setSelectedLocalVideoUri(asset.uri);
+
       const uploadedUrl = await uploadToBunny(asset.uri, asset.name, asset.mimeType);
       
       setNewVideoUrl(uploadedUrl);
@@ -140,6 +146,31 @@ export default function CourseManagerScreen({ route, navigation }) {
     }
   };
 
+  const handleDeleteCourse = () => {
+    Alert.alert('Delete Course', 'Are you sure you want to delete this entire course? This cannot be undone.', [
+      { text: 'Cancel', style: 'cancel' },
+      { text: 'Delete', style: 'destructive', onPress: async () => {
+        try {
+          await deleteDoc(doc(db, 'courses', course.id));
+          Alert.alert('Deleted', 'Course has been deleted.');
+          navigation.goBack();
+        } catch (err) {
+          Alert.alert('Error', err.message);
+        }
+      }}
+    ]);
+  };
+
+  const handleDeleteModule = (moduleId) => {
+    Alert.alert('Delete Module', 'Are you sure you want to remove this video module?', [
+      { text: 'Cancel', style: 'cancel' },
+      { text: 'Delete', style: 'destructive', onPress: () => {
+        const updatedModules = modules.filter(m => m.id !== moduleId);
+        saveModulesToFirestore(updatedModules);
+      }}
+    ]);
+  };
+
   const renderModule = ({ item, index }) => (
     <View style={styles.moduleCard}>
       <View style={styles.moduleHeader}>
@@ -147,12 +178,17 @@ export default function CourseManagerScreen({ route, navigation }) {
         <Text style={styles.moduleDuration}>⏱ {item.duration}</Text>
       </View>
       <View style={styles.moduleDetails}>
-        <Text style={styles.detailText}>🎥 Video Uploaded</Text>
-        {item.pdfUrl ? (
-          <Text style={styles.detailText}>📄 PDF Attached</Text>
-        ) : (
-          <Text style={styles.detailTextMissing}>No PDF attached</Text>
-        )}
+        <View>
+          <Text style={styles.detailText}>🎥 Video Uploaded</Text>
+          {item.pdfUrl ? (
+            <Text style={styles.detailText}>📄 PDF Attached</Text>
+          ) : (
+            <Text style={styles.detailTextMissing}>No PDF attached</Text>
+          )}
+        </View>
+        <TouchableOpacity onPress={() => handleDeleteModule(item.id)} style={{ padding: 8 }}>
+          <Text style={{ fontSize: 18 }}>🗑️</Text>
+        </TouchableOpacity>
       </View>
     </View>
   );
@@ -169,8 +205,15 @@ export default function CourseManagerScreen({ route, navigation }) {
       </View>
 
       <View style={styles.courseInfo}>
-        <Text style={styles.courseTitle}>{course.title}</Text>
-        <Text style={styles.courseSubtitle}>Manage Videos & PDFs</Text>
+        <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start' }}>
+          <View style={{ flex: 1 }}>
+            <Text style={styles.courseTitle}>{course.title}</Text>
+            <Text style={styles.courseSubtitle}>Manage Videos & PDFs</Text>
+          </View>
+          <TouchableOpacity onPress={handleDeleteCourse} style={styles.deleteCourseBtn}>
+            <Text style={styles.deleteCourseText}>Delete Course</Text>
+          </TouchableOpacity>
+        </View>
       </View>
 
       <FlatList
@@ -278,6 +321,23 @@ export default function CourseManagerScreen({ route, navigation }) {
         </View>
       </Modal>
 
+      {/* Hidden Video element for metadata extraction */}
+      {selectedLocalVideoUri && (
+        <Video
+          source={{ uri: selectedLocalVideoUri }}
+          style={{ width: 0, height: 0, opacity: 0 }}
+          shouldPlay={false}
+          onPlaybackStatusUpdate={(status) => {
+            if (status.isLoaded && status.durationMillis) {
+              const totalSeconds = Math.floor(status.durationMillis / 1000);
+              const m = Math.floor(totalSeconds / 60);
+              const s = totalSeconds % 60;
+              setNewDuration(s > 0 ? `${m}m ${s}s` : `${m}m`);
+              setSelectedLocalVideoUri(null); // Unmount after extracting
+            }
+          }}
+        />
+      )}
     </SafeAreaView>
   );
 }
@@ -321,6 +381,17 @@ const styles = StyleSheet.create({
     fontSize: 14,
     color: colors.textMuted,
     marginTop: 4,
+  },
+  deleteCourseBtn: {
+    backgroundColor: '#FFE6E6',
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: 8,
+  },
+  deleteCourseText: {
+    color: colors.coral,
+    fontWeight: 'bold',
+    fontSize: 12,
   },
   list: {
     padding: 20,

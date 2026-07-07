@@ -19,7 +19,7 @@ import { colors } from '../theme/colors';
 export default function ProfileScreen({ navigation }) {
   const currentUser = auth.currentUser;
   const [isSubscribed, setIsSubscribed] = useState(false);
-  const [isAdmin, setIsAdmin] = useState(false);
+  const [userRole, setUserRole] = useState('user'); // 'user', 'admin', 'owner'
 
   useFocusEffect(
     useCallback(() => {
@@ -38,12 +38,21 @@ export default function ProfileScreen({ navigation }) {
             }
           }
 
-          // Check admin status from users collection
+          // Check role from users collection
           const userDoc = await getDoc(doc(db, 'users', currentUser.uid));
-          if (userDoc.exists() && userDoc.data().isAdmin) {
-            if (isActive) setIsAdmin(true);
+          if (userDoc.exists()) {
+            const data = userDoc.data();
+            if (isActive) {
+              if (data.role) {
+                setUserRole(data.role);
+              } else if (data.isAdmin) {
+                setUserRole('admin'); // Fallback for old databases
+              } else {
+                setUserRole('user');
+              }
+            }
           } else {
-            if (isActive) setIsAdmin(false);
+             if (isActive) setUserRole('user');
           }
         } catch (error) {
           console.error('Profile status read error:', error);
@@ -58,14 +67,17 @@ export default function ProfileScreen({ navigation }) {
   );
 
   const toggleAdminMode = async () => {
-    if (!currentUser) return;
+    // Hidden feature: if you long press your avatar and you are just a user, we upgrade you to admin for testing.
+    // In a real app this would be removed. But for now we just change 'user' <-> 'admin'. 'owner' can't be toggled here.
+    if (!currentUser || userRole === 'owner') return; 
     try {
-      const newStatus = !isAdmin;
+      const newRole = userRole === 'admin' ? 'user' : 'admin';
       await setDoc(doc(db, 'users', currentUser.uid), {
-        isAdmin: newStatus
+        role: newRole,
+        isAdmin: newRole === 'admin' // for backwards compatibility
       }, { merge: true });
-      setIsAdmin(newStatus);
-      Alert.alert('Developer Mode', `Admin features are now ${newStatus ? 'ENABLED' : 'DISABLED'} on the cloud.`);
+      setUserRole(newRole);
+      Alert.alert('Developer Mode', `Admin features are now ${newRole === 'admin' ? 'ENABLED' : 'DISABLED'} on the cloud.`);
     } catch (err) {
       console.error('Error toggling admin mode:', err);
       Alert.alert('Admin Change Failed', err.message);
@@ -117,7 +129,7 @@ export default function ProfileScreen({ navigation }) {
     { label: 'Notifications', icon: '🔔', onPress: () => {} },
   ];
 
-  if (isAdmin) {
+  if (userRole === 'admin' || userRole === 'owner') {
     settings.push({ label: 'Admin Portal', icon: '⚙️', onPress: () => navigation.navigate('AdminDashboard') });
   }
 

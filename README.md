@@ -89,6 +89,6 @@ Phase 1 — All UI with dummy data -- CURRENT PHASE
 Phase 2 — Firebase + connect all screens
 Phase 3 — Google Login working
 Phase 4 — PIN + Biometrics working
-Phase 5 — RevenueCat subscriptions
+Phase 5 — Stock Google Play subscriptions
 Phase 6 — Admin Panel
 Phase 7 — Testing + Launch

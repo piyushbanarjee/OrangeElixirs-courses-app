@@ -67,8 +67,10 @@ service cloud.firestore {
       allow read: if isAuthenticated();
       
       // Creating a post
-      allow create: if isAuthenticated() && 
-        request.resource.data.authorEmail.lower() == request.auth.token.email.lower();
+      allow create: if isAuthenticated() && (
+        request.resource.data.authorEmail.lower() == request.auth.token.email.lower() ||
+        isAdmin()
+      );
       
       // Updating likes count, comments count or self-editing preview/title
       allow update: if isAuthenticated() && (

@@ -9,7 +9,8 @@ import {
 } from 'react-native';
 import { GoogleSignin } from '@react-native-google-signin/google-signin';
 import { signInWithCredential, GoogleAuthProvider } from 'firebase/auth';
-import { auth } from '../config/firebase';
+import { doc, setDoc } from 'firebase/firestore';
+import { auth, db } from '../config/firebase';
 import { colors } from '../theme/colors';
 
 // ==========================================
@@ -72,6 +73,16 @@ export default function SignUpScreen({ navigation }) {
       const user = userCredential.user;
 
       console.log('Firebase User logged in successfully:', user.email);
+
+      // Auto-provision user record in the 'users' collection
+      await setDoc(doc(db, 'users', user.uid), {
+        uid: user.uid,
+        email: user.email.toLowerCase(),
+        displayName: user.displayName || 'Active Student',
+        photoURL: user.photoURL || null,
+        role: 'user', // default role
+        updatedAt: new Date().toISOString()
+      }, { merge: true });
 
       // Successfully authenticated! Navigate to PIN Setup
       navigation.replace('PinSetup');

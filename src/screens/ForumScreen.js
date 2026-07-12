@@ -14,7 +14,7 @@ import {
   ActivityIndicator,
   Keyboard,
 } from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
+import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { 
   collection, 
   getDocs, 
@@ -34,12 +34,43 @@ import { onAuthStateChanged } from 'firebase/auth';
 import { auth, db } from '../config/firebase';
 import { colors } from '../theme/colors';
 
+const formatRelativeTime = (createdAt, fallback) => {
+  if (!createdAt) return fallback || 'Just now';
+  try {
+    const parsedDate = new Date(createdAt);
+    if (isNaN(parsedDate.getTime())) return fallback || 'Just now';
+    
+    const diffMs = Date.now() - parsedDate.getTime();
+    if (diffMs < 0) return 'Just now';
+    
+    const diffSecs = Math.floor(diffMs / 1000);
+    const diffMins = Math.floor(diffSecs / 60);
+    const diffHours = Math.floor(diffMins / 60);
+    const diffDays = Math.floor(diffHours / 24);
+    
+    if (diffSecs < 60) {
+      return 'Just now';
+    } else if (diffMins < 60) {
+      return `${diffMins}m ago`;
+    } else if (diffHours < 24) {
+      return `${diffHours}h ago`;
+    } else if (diffDays < 7) {
+      return `${diffDays}d ago`;
+    } else {
+      return parsedDate.toLocaleDateString();
+    }
+  } catch (error) {
+    return fallback || 'Just now';
+  }
+};
+
 // Inappropriate or toxic words filter list
 const BANNED_WORDS = ['bitch', 'fuck', 'sex','pimp', 'whore', 'bdsm','porn','pornography','piss','ass','shit', 'rape', 'chutiya','chod','chud','gaand','bhosdi','kutta','randi'];
 
 export default function ForumScreen({ route, navigation }) {
   const [posts, setPosts] = useState([]);
   const [search, setSearch] = useState('');
+  const insets = useSafeAreaInsets();
 
   useEffect(() => {
     if (route?.params?.postId && posts.length > 0) {
@@ -157,25 +188,7 @@ export default function ForumScreen({ route, navigation }) {
   useEffect(() => {
     const q = query(collection(db, 'forum_posts'), orderBy('createdAt', 'desc'));
     const unsubscribe = onSnapshot(q, 
-      async (querySnapshot) => {
-        if (querySnapshot.empty) {
-          // Seeding initial posts to Firestore so they are real cloud documents
-          try {
-            for (const post of INITIAL_POSTS) {
-              const { id, ...postData } = post;
-              await addDoc(collection(db, 'forum_posts'), {
-                ...postData,
-                likes: 0,
-                comments: 0,
-                likedBy: [],
-                createdAt: new Date(Date.now() - 3600000 * parseInt(id)).toISOString(), // mock time
-              });
-            }
-          } catch (err) {
-            console.error('Failed to seed initial posts:', err);
-          }
-          return;
-        }
+      (querySnapshot) => {
         const postsList = [];
         querySnapshot.forEach((doc) => {
           postsList.push({ id: doc.id, ...doc.data() });
@@ -191,7 +204,7 @@ export default function ForumScreen({ route, navigation }) {
     );
 
     return unsubscribe;
-  }, []);
+  }, [userRole, currentUser]);
 
   // Comments Listener
   useEffect(() => {
@@ -364,49 +377,36 @@ export default function ForumScreen({ route, navigation }) {
     ]);
   };
 
-  const handleReport = async (type, item) => {
-    try {
-      await addDoc(collection(db, 'reports'), {
-        type: type,
-        targetId: item.id,
-        postId: type === 'post' ? item.id : (selectedPost?.id || ''),
-        reportedUserEmail: item.authorEmail || '',
-        reportedUsername: item.username || '',
-        content: type === 'post' ? `${item.title}: ${item.preview}` : (item.text || item.content || ''),
-        reason: 'Inappropriate content',
-        reportedBy: currentUser?.email,
-        createdAt: new Date().toISOString()
-      });
-      Alert.alert('Reported', 'Thank you for keeping our community safe. Admins will review this.');
-    } catch (err) {
-      Alert.alert('Error', err.message);
-    }
-  };
-
-  const handleBlockUser = (email) => {
-    if (!email) return;
-    Alert.alert('Block User', 'Select duration:', [
-      { text: 'Cancel', style: 'cancel' },
-      { text: '24 Hours', onPress: () => applyBlock(email, Date.now() + 24 * 60 * 60 * 1000) },
-      { text: '7 Days', onPress: () => applyBlock(email, Date.now() + 7 * 24 * 60 * 60 * 1000) },
-      { text: 'Indefinitely', onPress: () => applyBlock(email, null, true) }
-    ]);
-  };
-
-  const applyBlock = async (email, timestamp, indefinitely = false) => {
-    try {
-      const q = query(collection(db, 'users'), where('email', '==', email.toLowerCase()));
-      const querySnapshot = await getDocs(q);
-      querySnapshot.forEach(async (userDoc) => {
-         await updateDoc(doc(db, 'users', userDoc.id), {
-            blockedUntil: timestamp,
-            isBlockedIndefinitely: indefinitely
-         });
-      });
-      Alert.alert('Blocked', 'User has been blocked.');
-    } catch (err) {
-      Alert.alert('Error', err.message);
-    }
+  const handleReport = (type, item) => {
+    Alert.alert(
+      'Report Content',
+      `Are you sure you want to report this ${type} for inappropriate content?`,
+      [
+        { text: 'Cancel', style: 'cancel' },
+        {
+          text: 'Report',
+          style: 'destructive',
+          onPress: async () => {
+            try {
+              await addDoc(collection(db, 'reports'), {
+                type: type,
+                targetId: item.id,
+                postId: type === 'post' ? item.id : (selectedPost?.id || ''),
+                reportedUserEmail: item.authorEmail || '',
+                reportedUsername: item.username || '',
+                content: type === 'post' ? `${item.title}: ${item.preview}` : (item.text || item.content || ''),
+                reason: 'Inappropriate content',
+                reportedBy: currentUser?.email,
+                createdAt: new Date().toISOString()
+              });
+              Alert.alert('Reported', 'Thank you for keeping our community safe. Admins will review this.');
+            } catch (err) {
+              Alert.alert('Error', err.message);
+            }
+          }
+        }
+      ]
+    );
   };
 
   const handleDeleteComment = (comment) => {
@@ -584,7 +584,7 @@ export default function ForumScreen({ route, navigation }) {
                     <Text style={{ fontSize: 12 }}>🔵</Text>
                   )}
                 </View>
-                <Text style={styles.time}>{item.time}</Text>
+                <Text style={styles.time}>{formatRelativeTime(item.createdAt, item.time)}</Text>
               </View>
             </View>
           </View>
@@ -697,7 +697,7 @@ export default function ForumScreen({ route, navigation }) {
           behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
           style={styles.modalOverlay}
         >
-          <View style={styles.modalContent}>
+          <View style={[styles.modalContent, { paddingBottom: insets.bottom + 24 }]}>
             {/* Modal Header */}
             <View style={styles.modalHeader}>
               <Text style={styles.modalTitle}>{editingPostId ? 'Edit Question' : 'Ask a Question'}</Text>
@@ -810,7 +810,7 @@ export default function ForumScreen({ route, navigation }) {
                             </View>
                           )}
                         </View>
-                        <Text style={styles.time}>{activePost.time}</Text>
+                        <Text style={styles.time}>{formatRelativeTime(activePost.createdAt, activePost.time)}</Text>
                       </View>
                     </View>
                     <Text style={[styles.postTitle, { marginTop: 12 }]}>{activePost.title}</Text>
@@ -848,13 +848,16 @@ export default function ForumScreen({ route, navigation }) {
                           </View>
                         )}
                         <View style={{ flex: 1 }}>
-                          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
                             <Text style={styles.commentUsername}>{item.username}</Text>
                             {item.replyToUsername && (
                               <Text style={styles.replyLabel}>
                                 reply to <Text style={{ fontWeight: 'bold' }}>@{item.replyToUsername}</Text>
                               </Text>
                             )}
+                            <Text style={{ fontSize: 11, color: colors.textMuted }}>
+                              • {formatRelativeTime(item.createdAt, 'Just now')}
+                            </Text>
                           </View>
                           <Text style={styles.commentText}>{item.text || item.content}</Text>
                           
@@ -874,17 +877,12 @@ export default function ForumScreen({ route, navigation }) {
                             >
                               <Text style={[
                                 styles.commentReplyButtonText, 
+                                { color: colors.textMuted },
                                 commentHasLiked && { color: colors.coral, fontWeight: 'bold' }
                               ]}>
                                 ♥ {commentLikedBy.length}
                               </Text>
                             </TouchableOpacity>
-
-                            {(userRole === 'admin' || userRole === 'owner') && (
-                              <TouchableOpacity onPress={() => handleBlockUser(item.authorEmail)} style={styles.commentReplyButton}>
-                                <Text style={[styles.commentReplyButtonText, { color: '#888' }]}>Block</Text>
-                              </TouchableOpacity>
-                            )}
                             {item.username !== 'Deleted' && (item.authorEmail?.toLowerCase() === currentUser?.email?.toLowerCase() || userRole === 'admin' || userRole === 'owner') && (
                                <TouchableOpacity onPress={() => handleDeleteComment(item)} style={styles.commentReplyButton}>
                                  <Text style={[styles.commentReplyButtonText, { color: colors.coral }]}>Delete</Text>
@@ -926,7 +924,7 @@ export default function ForumScreen({ route, navigation }) {
             {/* Comment Input */}
             <View style={[
               styles.commentInputContainer,
-              { paddingBottom: keyboardVisible ? 12 : (Platform.OS === 'ios' ? 32 : 24) }
+              { paddingBottom: keyboardVisible ? 12 : insets.bottom + 16 }
             ]}>
               <TextInput
                 ref={commentInputRef}

@@ -58,6 +58,7 @@ export default function SignUpScreen({ navigation }) {
     setLoading(true);
     try {
       await GoogleSignin.hasPlayServices({ showPlayServicesUpdateDialog: true });
+      await GoogleSignin.signOut().catch(() => {}); // Force account picker every time
       const response = await GoogleSignin.signIn();
       
       // Handle the new nested response structure in v13+ of the library

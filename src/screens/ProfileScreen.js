@@ -132,7 +132,9 @@ export default function ProfileScreen({ navigation }) {
     { label: 'Notifications', icon: '🔔', onPress: () => {} },
   ];
 
-  if (userRole === 'admin' || userRole === 'owner') {
+  if (userRole === 'owner') {
+    settings.push({ label: 'Owner Portal', icon: '⚙️', onPress: () => navigation.navigate('AdminDashboard') });
+  } else if (userRole === 'admin') {
     settings.push({ label: 'Admin Portal', icon: '⚙️', onPress: () => navigation.navigate('AdminDashboard') });
   }
 

@@ -76,6 +76,7 @@ export default function AdminDashboardScreen({ navigation }) {
   const [grantLoading, setGrantLoading] = useState(false);
   const [adminEmail, setAdminEmail] = useState('');
   const [grantAdminLoading, setGrantAdminLoading] = useState(false);
+  const [adminsList, setAdminsList] = useState([]);
 
   // Reports State
   const [reports, setReports] = useState([]);
@@ -151,6 +152,16 @@ export default function AdminDashboardScreen({ navigation }) {
     try {
       const usersSnap = await getDocs(collection(db, 'users'));
       setTotalUsers(usersSnap.size);
+      
+      const admins = [];
+      usersSnap.forEach((doc) => {
+        const data = doc.data();
+        // Compile users with administrative role, excluding owner accounts
+        if (data.role === 'admin' || (data.isAdmin && data.role !== 'owner')) {
+          admins.push({ id: doc.id, ...data });
+        }
+      });
+      setAdminsList(admins);
       
       const premiumSnap = await getDocs(collection(db, 'premium_users'));
       const activePremium = premiumSnap.docs.filter(d => d.data().active).length;
@@ -583,12 +594,39 @@ export default function AdminDashboardScreen({ navigation }) {
         });
         Alert.alert('Success', `Admin access granted to ${emailLower}`);
         setAdminEmail('');
+        fetchStats(); // Refresh the admins list
       }
     } catch (err) {
       Alert.alert('Grant Admin Failed', err.message);
     } finally {
       setGrantAdminLoading(false);
     }
+  };
+
+  const handleRemoveAdmin = async (adminId, email) => {
+    Alert.alert(
+      'Remove Admin Access',
+      `Are you sure you want to remove admin privileges from ${email}?`,
+      [
+        { text: 'Cancel', style: 'cancel' },
+        {
+          text: 'Remove',
+          style: 'destructive',
+          onPress: async () => {
+            try {
+              await updateDoc(doc(db, 'users', adminId), {
+                role: 'user',
+                isAdmin: false
+              });
+              Alert.alert('Success', `Admin privileges removed from ${email}`);
+              fetchStats(); // Refresh list immediately
+            } catch (err) {
+              Alert.alert('Error', err.message);
+            }
+          }
+        }
+      ]
+    );
   };
 
   // Reports Page Management
@@ -749,7 +787,7 @@ export default function AdminDashboardScreen({ navigation }) {
           <Ionicons name="menu" size={26} color={colors.primary} />
         </TouchableOpacity>
         <Text style={styles.headerTitle}>
-          {activeTab === 'dashboard' && 'Admin Dashboard'}
+          {activeTab === 'dashboard' && (userRole === 'owner' ? 'Owner Portal' : 'Admin Portal')}
           {activeTab === 'courses' && 'Course Library'}
           {activeTab === 'reports' && 'Moderation & Reports'}
           {activeTab === 'permissions' && 'User Access'}
@@ -985,7 +1023,7 @@ export default function AdminDashboardScreen({ navigation }) {
                 />
 
                 <TouchableOpacity 
-                  style={[styles.btnPrimary, { backgroundColor: '#4A90E2' }]}
+                  style={[styles.btnPrimary, { backgroundColor: '#4A90E2', marginBottom: 20 }]}
                   onPress={handleGrantAdmin}
                   disabled={grantAdminLoading}
                 >
@@ -993,6 +1031,27 @@ export default function AdminDashboardScreen({ navigation }) {
                     {grantAdminLoading ? 'Granting...' : 'Elevate to Admin'}
                   </Text>
                 </TouchableOpacity>
+
+                <Text style={[styles.subtitle, { marginTop: 20 }]}>Current Administrators ({adminsList.length})</Text>
+                <Text style={[styles.helperText, { marginBottom: 12 }]}>View and manage administrative accounts.</Text>
+                {adminsList.length === 0 ? (
+                  <Text style={[styles.helperText, { fontStyle: 'italic' }]}>No administrators found in the database.</Text>
+                ) : (
+                  adminsList.map(admin => (
+                    <View key={admin.id} style={styles.adminCard}>
+                      <View style={{ flex: 1 }}>
+                        <Text style={styles.adminNameText}>{admin.displayName || 'Active Admin'}</Text>
+                        <Text style={styles.adminEmailText}>{admin.email}</Text>
+                      </View>
+                      <TouchableOpacity 
+                        style={styles.removeAdminBtn} 
+                        onPress={() => handleRemoveAdmin(admin.id, admin.email)}
+                      >
+                        <Ionicons name="trash-outline" size={18} color={colors.coral} />
+                      </TouchableOpacity>
+                    </View>
+                  ))
+                )}
               </>
             )}
           </View>
@@ -1011,7 +1070,7 @@ export default function AdminDashboardScreen({ navigation }) {
             <View style={styles.drawerHeader}>
               <View style={styles.drawerBrand}>
                 <Ionicons name="shield-checkmark" size={24} color={colors.white} />
-                <Text style={styles.drawerBrandText}>Orange Elixers Admin</Text>
+                <Text style={styles.drawerBrandText}>{userRole === 'owner' ? 'Orange Elixers Owner' : 'Orange Elixers Admin'}</Text>
               </View>
               <Text style={styles.drawerRoleText}>Role: {userRole.toUpperCase()}</Text>
             </View>
@@ -1053,7 +1112,7 @@ export default function AdminDashboardScreen({ navigation }) {
 
               <TouchableOpacity style={styles.drawerItem} onPress={() => { closeDrawer(); navigation.goBack(); }}>
                 <Ionicons name="exit" size={20} color={colors.coral} />
-                <Text style={[styles.drawerItemText, { color: colors.coral }]}>Exit Admin Mode</Text>
+                <Text style={[styles.drawerItemText, { color: colors.coral }]}>Exit {userRole === 'owner' ? 'Owner' : 'Admin'} Mode</Text>
               </TouchableOpacity>
             </View>
           </Animated.View>
@@ -2124,5 +2183,33 @@ const styles = StyleSheet.create({
   boldText: {
     fontWeight: 'bold',
     color: colors.textDark
+  },
+  adminCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: '#FAFAFA',
+    borderWidth: 1,
+    borderColor: '#EEEEEE',
+    borderRadius: 12,
+    padding: 12,
+    marginBottom: 8,
+    marginTop: 8,
+  },
+  adminNameText: {
+    fontSize: 14,
+    fontWeight: 'bold',
+    color: colors.textDark,
+  },
+  adminEmailText: {
+    fontSize: 12,
+    color: colors.textMuted,
+    marginTop: 2,
+  },
+  removeAdminBtn: {
+    padding: 8,
+    borderRadius: 8,
+    backgroundColor: '#FFF2F2',
+    justifyContent: 'center',
+    alignItems: 'center',
   }
 });

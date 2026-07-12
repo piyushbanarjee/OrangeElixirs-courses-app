@@ -19,6 +19,7 @@ export default function LoginScreen({ navigation }) {
     setLoading(true);
     try {
       await GoogleSignin.hasPlayServices();
+      await GoogleSignin.signOut().catch(() => {}); // Force account picker every time
       const userInfo = await GoogleSignin.signIn();
       const googleCredential = GoogleAuthProvider.credential(userInfo.data.idToken);
       const userCredential = await signInWithCredential(auth, googleCredential);

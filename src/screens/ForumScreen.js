@@ -114,6 +114,13 @@ export default function ForumScreen({ route, navigation }) {
   const [replyingTo, setReplyingTo] = useState(null); // { id, username }
   const [keyboardVisible, setKeyboardVisible] = useState(false);
 
+  // Report State
+  const [reportModalVisible, setReportModalVisible] = useState(false);
+  const [reportingItem, setReportingItem] = useState(null);
+  const [reportingType, setReportingType] = useState('post');
+  const [reportReason, setReportReason] = useState('');
+  const [submittingReport, setSubmittingReport] = useState(false);
+
   const commentInputRef = useRef(null);
 
   useEffect(() => {
@@ -390,35 +397,40 @@ export default function ForumScreen({ route, navigation }) {
   };
 
   const handleReport = (type, item) => {
-    Alert.alert(
-      'Report Content',
-      `Are you sure you want to report this ${type} for inappropriate content?`,
-      [
-        { text: 'Cancel', style: 'cancel' },
-        {
-          text: 'Report',
-          style: 'destructive',
-          onPress: async () => {
-            try {
-              await addDoc(collection(db, 'reports'), {
-                type: type,
-                targetId: item.id,
-                postId: type === 'post' ? item.id : (selectedPost?.id || ''),
-                reportedUserEmail: item.authorEmail || '',
-                reportedUsername: item.username || '',
-                content: type === 'post' ? `${item.title}: ${item.preview}` : (item.text || item.content || ''),
-                reason: 'Inappropriate content',
-                reportedBy: currentUser?.email,
-                createdAt: new Date().toISOString()
-              });
-              Alert.alert('Reported', 'Thank you for keeping our community safe. Admins will review this.');
-            } catch (err) {
-              Alert.alert('Error', err.message);
-            }
-          }
-        }
-      ]
-    );
+    setReportingType(type);
+    setReportingItem(item);
+    setReportReason('');
+    setReportModalVisible(true);
+  };
+
+  const submitReport = async () => {
+    const trimmedReason = reportReason.trim();
+    if (!trimmedReason) {
+      Alert.alert('Reason Required', 'Please explain why you are reporting this content.');
+      return;
+    }
+
+    setSubmittingReport(true);
+    try {
+      await addDoc(collection(db, 'reports'), {
+        type: reportingType,
+        targetId: reportingItem.id,
+        postId: reportingType === 'post' ? reportingItem.id : (selectedPost?.id || ''),
+        reportedUserEmail: reportingItem.authorEmail || '',
+        reportedUsername: reportingItem.username || '',
+        content: reportingType === 'post' ? `${reportingItem.title}: ${reportingItem.preview}` : (reportingItem.text || reportingItem.content || ''),
+        reason: trimmedReason,
+        reportedBy: currentUser?.email || 'anonymous',
+        createdAt: new Date().toISOString()
+      });
+      setReportModalVisible(false);
+      Alert.alert('Reported', 'Thank you for keeping our community safe. Admins will review this.');
+    } catch (err) {
+      console.error('Submit report error:', err);
+      Alert.alert('Error', err.message);
+    } finally {
+      setSubmittingReport(false);
+    }
   };
 
   const handleDeleteComment = (comment) => {
@@ -962,6 +974,57 @@ export default function ForumScreen({ route, navigation }) {
           </View>
         </KeyboardAvoidingView>
       </Modal>
+
+      {/* Report Modal */}
+      <Modal
+        animationType="slide"
+        transparent={true}
+        visible={reportModalVisible}
+        onRequestClose={() => setReportModalVisible(false)}
+      >
+        <KeyboardAvoidingView
+          behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+          style={styles.modalOverlay}
+        >
+          <View style={[styles.modalContent, { paddingBottom: insets.bottom + 24 }]}>
+            {/* Modal Header */}
+            <View style={styles.modalHeader}>
+              <Text style={styles.modalTitle}>Report Content</Text>
+              <TouchableOpacity onPress={() => setReportModalVisible(false)} disabled={submittingReport}>
+                <Text style={styles.closeIcon}>✕</Text>
+              </TouchableOpacity>
+            </View>
+
+            <Text style={styles.reportHelperText}>
+              Help us keep the community safe. Please explain why you are reporting this {reportingType}:
+            </Text>
+
+            <TextInput
+              style={styles.reportInput}
+              placeholder="e.g. Offensive language, harassment, spam, etc."
+              placeholderTextColor={colors.textMuted}
+              value={reportReason}
+              onChangeText={setReportReason}
+              multiline={true}
+              numberOfLines={4}
+              maxLength={200}
+              editable={!submittingReport}
+            />
+
+            <TouchableOpacity
+              style={[styles.submitReportBtn, submittingReport && { opacity: 0.7 }]}
+              onPress={submitReport}
+              disabled={submittingReport}
+            >
+              {submittingReport ? (
+                <ActivityIndicator size="small" color={colors.white} />
+              ) : (
+                <Text style={styles.submitReportText}>Submit Report</Text>
+              )}
+            </TouchableOpacity>
+          </View>
+        </KeyboardAvoidingView>
+      </Modal>
     </SafeAreaView>
   );
 }
@@ -1378,5 +1441,35 @@ const styles = StyleSheet.create({
     textAlign: 'center',
     marginTop: 40,
     fontSize: 16,
+  },
+  reportHelperText: {
+    fontSize: 14,
+    color: colors.textMuted,
+    marginBottom: 16,
+    lineHeight: 20,
+  },
+  reportInput: {
+    borderWidth: 1,
+    borderColor: '#EEEEEE',
+    borderRadius: 12,
+    padding: 12,
+    fontSize: 14,
+    color: colors.textDark,
+    backgroundColor: '#FAFAFA',
+    textAlignVertical: 'top',
+    height: 100,
+    marginBottom: 20,
+  },
+  submitReportBtn: {
+    backgroundColor: colors.coral,
+    borderRadius: 12,
+    paddingVertical: 14,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  submitReportText: {
+    color: colors.white,
+    fontSize: 16,
+    fontWeight: 'bold',
   },
 });

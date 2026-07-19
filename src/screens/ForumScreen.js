@@ -112,7 +112,11 @@ export default function ForumScreen({ route, navigation }) {
   const [loadingComments, setLoadingComments] = useState(false);
   const [submittingComment, setSubmittingComment] = useState(false);
   const [replyingTo, setReplyingTo] = useState(null); // { id, username }
-  const [keyboardVisible, setKeyboardVisible] = useState(false);
+  // 🚫 DANGER: DO NOT MODIFY OR REVERT THIS KEYBOARD PADDING LOGIC! 🚫
+  // This has been manually fixed 3 times. React Native's built-in <KeyboardAvoidingView>
+  // is fundamentally broken on Android for transparent Modals and gets permanently stuck.
+  // We MUST use explicit state-driven `keyboardHeight` and attach it to the outer <View> padding.
+  const [keyboardHeight, setKeyboardHeight] = useState(0);
 
   // Report State
   const [reportModalVisible, setReportModalVisible] = useState(false);
@@ -124,8 +128,14 @@ export default function ForumScreen({ route, navigation }) {
   const commentInputRef = useRef(null);
 
   useEffect(() => {
-    const showSubscription = Keyboard.addListener('keyboardDidShow', () => setKeyboardVisible(true));
-    const hideSubscription = Keyboard.addListener('keyboardDidHide', () => setKeyboardVisible(false));
+    const showSubscription = Keyboard.addListener(
+      Platform.OS === 'ios' ? 'keyboardWillShow' : 'keyboardDidShow',
+      (e) => setKeyboardHeight(e.endCoordinates.height)
+    );
+    const hideSubscription = Keyboard.addListener(
+      Platform.OS === 'ios' ? 'keyboardWillHide' : 'keyboardDidHide',
+      () => setKeyboardHeight(0)
+    );
     return () => {
       showSubscription.remove();
       hideSubscription.remove();
@@ -198,6 +208,19 @@ export default function ForumScreen({ route, navigation }) {
       };
     }
   }, [currentUser]);
+
+  // Dynamically hide/show the parent tab navigator's bar when modals are active
+  useEffect(() => {
+    const shouldHide = commentModalVisible || reportModalVisible || modalVisible;
+    navigation.setOptions({
+      tabBarStyle: shouldHide
+        ? { display: 'none' }
+        : {
+            backgroundColor: colors.white,
+            borderTopColor: colors.peach,
+          }
+    });
+  }, [commentModalVisible, reportModalVisible, modalVisible, navigation]);
 
   // Real-time Firestore posts listener
   useEffect(() => {
@@ -710,18 +733,16 @@ export default function ForumScreen({ route, navigation }) {
         <Text style={styles.fabText}>+</Text>
       </TouchableOpacity>
 
-      {/* Creation Modal */}
       <Modal
         animationType="slide"
         transparent={true}
         visible={modalVisible}
         onRequestClose={() => setModalVisible(false)}
       >
-        <KeyboardAvoidingView
-          behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
-          style={styles.modalOverlay}
+        <View
+          style={[styles.modalOverlay, { paddingBottom: keyboardHeight }]}
         >
-          <View style={[styles.modalContent, { paddingBottom: insets.bottom + 24 }]}>
+          <View style={[styles.modalContent, { paddingBottom: Math.max(insets.bottom, 24) }]}>
             {/* Modal Header */}
             <View style={styles.modalHeader}>
               <Text style={styles.modalTitle}>{editingPostId ? 'Edit Question' : 'Ask a Question'}</Text>
@@ -780,10 +801,9 @@ export default function ForumScreen({ route, navigation }) {
               )}
             </TouchableOpacity>
           </View>
-        </KeyboardAvoidingView>
+        </View>
       </Modal>
 
-      {/* Discussion Details & Threaded Comments Modal */}
       <Modal
         animationType="slide"
         transparent={true}
@@ -794,10 +814,7 @@ export default function ForumScreen({ route, navigation }) {
           setReplyingTo(null);
         }}
       >
-        <KeyboardAvoidingView
-          behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
-          style={styles.commentModalOverlay}
-        >
+        <View style={[styles.commentModalOverlay, { paddingBottom: keyboardHeight }]}>
           <View style={styles.commentModalContent}>
             {/* Header */}
             <View style={styles.modalHeader}>
@@ -901,8 +918,10 @@ export default function ForumScreen({ route, navigation }) {
                             >
                               <Text style={[
                                 styles.commentReplyButtonText, 
-                                { color: colors.textMuted },
-                                commentHasLiked && { color: colors.coral, fontWeight: 'bold' }
+                                { 
+                                  color: commentHasLiked ? colors.coral : colors.textMuted,
+                                  fontWeight: commentHasLiked ? 'bold' : '600'
+                                }
                               ]}>
                                 ♥ {commentLikedBy.length}
                               </Text>
@@ -948,7 +967,7 @@ export default function ForumScreen({ route, navigation }) {
             {/* Comment Input */}
             <View style={[
               styles.commentInputContainer,
-              { paddingBottom: keyboardVisible ? 12 : insets.bottom + 16 }
+              { paddingBottom: Math.max(insets.bottom, 16) }
             ]}>
               <TextInput
                 ref={commentInputRef}
@@ -972,21 +991,19 @@ export default function ForumScreen({ route, navigation }) {
               </TouchableOpacity>
             </View>
           </View>
-        </KeyboardAvoidingView>
+        </View>
       </Modal>
 
-      {/* Report Modal */}
       <Modal
         animationType="slide"
         transparent={true}
         visible={reportModalVisible}
         onRequestClose={() => setReportModalVisible(false)}
       >
-        <KeyboardAvoidingView
-          behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
-          style={styles.modalOverlay}
+        <View
+          style={[styles.modalOverlay, { paddingBottom: keyboardHeight }]}
         >
-          <View style={[styles.modalContent, { paddingBottom: insets.bottom + 24 }]}>
+          <View style={[styles.modalContent, { paddingBottom: Math.max(insets.bottom, 24) }]}>
             {/* Modal Header */}
             <View style={styles.modalHeader}>
               <Text style={styles.modalTitle}>Report Content</Text>
@@ -1023,7 +1040,7 @@ export default function ForumScreen({ route, navigation }) {
               )}
             </TouchableOpacity>
           </View>
-        </KeyboardAvoidingView>
+        </View>
       </Modal>
     </SafeAreaView>
   );

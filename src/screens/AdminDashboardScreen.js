@@ -399,23 +399,11 @@ export default function AdminDashboardScreen({ navigation }) {
         await updateDoc(doc(db, 'courses', editingCourse.id), payload);
         Alert.alert('Success', 'Course updated successfully!');
       } else {
-        // Create new course - requires first module/part
-        if (!moduleTitle.trim() || !moduleDuration.trim() || !moduleVideoUrl.trim()) {
-          Alert.alert('Error', 'A new course must have at least one video module. Please fill in the Part 1 fields.');
-          setLoading(false);
-          return;
-        }
+        // Create new course
         payload.createdAt = new Date().toISOString();
-        payload.modules = [{
-          id: Date.now().toString(),
-          title: moduleTitle.trim(),
-          duration: moduleDuration.trim(),
-          videoUrl: moduleVideoUrl.trim(),
-          pdfUrl: modulePdfUrl.trim(),
-          completed: false
-        }];
+        payload.modules = [];
         await addDoc(collection(db, 'courses'), payload);
-        Alert.alert('Success', 'Course and Part 1 created successfully!');
+        Alert.alert('Success', 'Course created successfully!');
       }
       setCourseModalVisible(false);
       fetchCourses();
@@ -1205,70 +1193,7 @@ export default function AdminDashboardScreen({ navigation }) {
                 />
               </View>
 
-              {!editingCourse && (
-                <View style={{ borderTopWidth: 1, borderTopColor: '#ECECEC', paddingTop: 16, marginTop: 8 }}>
-                  <Text style={[styles.sectionSubtitle, { marginTop: 0 }]}>First Video Part (Required)</Text>
-                  
-                  <Text style={styles.label}>Part 1 Title</Text>
-                  <TextInput
-                    style={styles.input}
-                    placeholder="e.g. What is Money?"
-                    placeholderTextColor={colors.textMuted}
-                    value={moduleTitle}
-                    onChangeText={setModuleTitle}
-                  />
-
-                  <Text style={styles.label}>Part 1 Duration</Text>
-                  <TextInput
-                    style={styles.input}
-                    placeholder="e.g. 5m"
-                    placeholderTextColor={colors.textMuted}
-                    value={moduleDuration}
-                    onChangeText={setModuleDuration}
-                  />
-
-                  <Text style={styles.label}>Upload Video</Text>
-                  {moduleVideoUrl ? (
-                    <View style={{ marginBottom: 12, flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-                      <Text style={{ color: '#16A34A', fontWeight: '600', fontSize: 13 }}>✓ Video Uploaded</Text>
-                    </View>
-                  ) : (
-                    <Text style={{ color: '#DC2626', fontWeight: '500', fontSize: 13, marginBottom: 12 }}>No video attached</Text>
-                  )}
-                  <TouchableOpacity 
-                    style={styles.pickerBtn} 
-                    onPress={() => handleFileUpload('video')}
-                    disabled={isUploadingVideo}
-                  >
-                    <Ionicons name="videocam" size={18} color={colors.primary} />
-                    <Text style={styles.pickerBtnText}>
-                      {isUploadingVideo ? 'Uploading video...' : 'Upload Video to Bunny.net'}
-                    </Text>
-                  </TouchableOpacity>
-
-                  <Text style={styles.label}>Upload PDF Notes (Optional)</Text>
-                  {modulePdfUrl ? (
-                    <View style={{ marginBottom: 12, flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-                      <Text style={{ color: '#16A34A', fontWeight: '600', fontSize: 13 }}>✓ PDF Attached</Text>
-                      <TouchableOpacity onPress={() => setModulePdfUrl('')} style={{ padding: 2 }}>
-                        <Ionicons name="trash-outline" size={16} color={colors.coral} />
-                      </TouchableOpacity>
-                    </View>
-                  ) : (
-                    <Text style={{ color: '#6B7280', fontWeight: '500', fontSize: 13, marginBottom: 12 }}>No PDF attached</Text>
-                  )}
-                  <TouchableOpacity 
-                    style={styles.pickerBtn} 
-                    onPress={() => handleFileUpload('pdf')}
-                    disabled={isUploadingPdf}
-                  >
-                    <Ionicons name="document-text" size={18} color={colors.primary} />
-                    <Text style={styles.pickerBtnText}>
-                      {isUploadingPdf ? 'Uploading PDF...' : 'Upload PDF to Bunny.net'}
-                    </Text>
-                  </TouchableOpacity>
-                </View>
-              )}
+              {/* Part 1 requirements removed - courses can now be created empty and parts added later */}
 
               <View style={styles.modalActions}>
                 <TouchableOpacity style={styles.btnSec} onPress={() => setCourseModalVisible(false)}>

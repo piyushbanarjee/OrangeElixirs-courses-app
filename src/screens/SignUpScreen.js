@@ -9,7 +9,7 @@ import {
 } from 'react-native';
 import { GoogleSignin } from '@react-native-google-signin/google-signin';
 import { signInWithCredential, GoogleAuthProvider } from 'firebase/auth';
-import { doc, setDoc } from 'firebase/firestore';
+import { doc, setDoc, getDoc } from 'firebase/firestore';
 import { auth, db } from '../config/firebase';
 import { colors } from '../theme/colors';
 
@@ -75,13 +75,20 @@ export default function SignUpScreen({ navigation }) {
 
       console.log('Firebase User logged in successfully:', user.email);
 
-      // Auto-provision user record in the 'users' collection
-      await setDoc(doc(db, 'users', user.uid), {
+      // Auto-provision user record in the 'users' collection, preserving any existing role
+      const userDocRef = doc(db, 'users', user.uid);
+      const userDocSnap = await getDoc(userDocRef);
+      let role = 'user';
+      if (userDocSnap.exists() && userDocSnap.data().role) {
+        role = userDocSnap.data().role;
+      }
+
+      await setDoc(userDocRef, {
         uid: user.uid,
         email: user.email.toLowerCase(),
         displayName: user.displayName || 'Active Student',
         photoURL: user.photoURL || null,
-        role: 'user', // default role
+        role: role,
         updatedAt: new Date().toISOString()
       }, { merge: true });
 

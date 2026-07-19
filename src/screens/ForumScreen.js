@@ -95,6 +95,14 @@ export default function ForumScreen({ route, navigation }) {
   const [editingPostId, setEditingPostId] = useState(null);
   const [currentUser, setCurrentUser] = useState(auth.currentUser);
   const [submitting, setSubmitting] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
+
+  const handleRefresh = () => {
+    setRefreshing(true);
+    setTimeout(() => {
+      setRefreshing(false);
+    }, 1000);
+  };
 
   // Comments State
   const [commentModalVisible, setCommentModalVisible] = useState(false);
@@ -186,6 +194,10 @@ export default function ForumScreen({ route, navigation }) {
 
   // Real-time Firestore posts listener
   useEffect(() => {
+    if (!currentUser) {
+      setLoading(false);
+      return;
+    }
     const q = query(collection(db, 'forum_posts'), orderBy('createdAt', 'desc'));
     const unsubscribe = onSnapshot(q, 
       (querySnapshot) => {
@@ -665,14 +677,14 @@ export default function ForumScreen({ route, navigation }) {
           renderItem={renderPost}
           contentContainerStyle={styles.list}
           showsVerticalScrollIndicator={false}
-          onRefresh={() => {
-            setLoading(true);
-          }}
-          refreshing={loading}
+          onRefresh={handleRefresh}
+          refreshing={refreshing}
+          ListEmptyComponent={
+            <Text style={styles.noPostsText}>No discussions yet. Start the conversation!</Text>
+          }
         />
       )}
 
-      {/* Floating + Button */}
       <TouchableOpacity 
         style={styles.fab} 
         onPress={() => {
@@ -1360,5 +1372,11 @@ const styles = StyleSheet.create({
     color: colors.white,
     fontWeight: 'bold',
     fontSize: 14,
+  },
+  noPostsText: {
+    color: colors.textMuted,
+    textAlign: 'center',
+    marginTop: 40,
+    fontSize: 16,
   },
 });

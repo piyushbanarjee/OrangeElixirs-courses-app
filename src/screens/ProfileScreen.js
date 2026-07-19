@@ -130,13 +130,12 @@ export default function ProfileScreen({ navigation }) {
   const settings = [
     { label: 'Change PIN', icon: '🔑', onPress: () => navigation.navigate('PinSetup') },
     { label: 'Notifications', icon: '🔔', onPress: () => {} },
+    { 
+      label: userRole === 'owner' ? 'Owner Portal' : 'Admin Portal', 
+      icon: '⚙️', 
+      onPress: () => navigation.navigate('AdminDashboard') 
+    },
   ];
-
-  if (userRole === 'owner') {
-    settings.push({ label: 'Owner Portal', icon: '⚙️', onPress: () => navigation.navigate('AdminDashboard') });
-  } else if (userRole === 'admin') {
-    settings.push({ label: 'Admin Portal', icon: '⚙️', onPress: () => navigation.navigate('AdminDashboard') });
-  }
 
   return (
     <SafeAreaView style={styles.container}>

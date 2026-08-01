@@ -89,7 +89,6 @@ export default function ForumScreen({ route, navigation }) {
   const [newTitle, setNewTitle] = useState('');
   const [newContent, setNewContent] = useState('');
   const [loading, setLoading] = useState(true);
-  const [isSubscribed, setIsSubscribed] = useState(false);
   const [userRole, setUserRole] = useState('user');
   const [isBlocked, setIsBlocked] = useState(false);
   const [editingPostId, setEditingPostId] = useState(null);
@@ -164,20 +163,6 @@ export default function ForumScreen({ route, navigation }) {
   // Fetch subscription, admin status, and posts on load
   useEffect(() => {
     if (currentUser?.email) {
-      // Listen to subscription status directly from Firestore
-      const subUnsub = onSnapshot(doc(db, 'premium_users', currentUser.email.toLowerCase()), 
-        (docSnap) => {
-          if (docSnap.exists() && docSnap.data().active) {
-            setIsSubscribed(true);
-          } else {
-            setIsSubscribed(false);
-          }
-        },
-        (error) => {
-          console.error('Error fetching subscription in forum:', error);
-        }
-      );
-
       // Listen to user's role and block status
       const userUnsub = onSnapshot(doc(db, 'users', currentUser.uid), 
         (docSnap) => {
@@ -203,7 +188,6 @@ export default function ForumScreen({ route, navigation }) {
       );
 
       return () => {
-        subUnsub();
         userUnsub();
       };
     }
@@ -367,7 +351,6 @@ export default function ForumScreen({ route, navigation }) {
           likes: 0,
           likedBy: [],
           comments: 0,
-          isPremiumUser: isSubscribed,
           createdAt: new Date().toISOString(),
         });
       }
@@ -622,11 +605,6 @@ export default function ForumScreen({ route, navigation }) {
               <View>
                 <View style={styles.usernameRow}>
                   <Text style={styles.username}>{item.username}</Text>
-                  {item.isPremiumUser && (
-                    <View style={styles.premiumBadgeForum}>
-                      <Text style={styles.premiumBadgeForumText}>⭐ Premium</Text>
-                    </View>
-                  )}
                   {(item.username !== 'Deleted' && (userRole === 'admin' || userRole === 'owner' || item.role === 'admin' || item.role === 'owner')) && (
                     <Text style={{ fontSize: 12 }}>🔵</Text>
                   )}
@@ -845,11 +823,6 @@ export default function ForumScreen({ route, navigation }) {
                       <View>
                         <View style={styles.usernameRow}>
                           <Text style={styles.username}>{activePost.username}</Text>
-                          {activePost.isPremiumUser && (
-                            <View style={styles.premiumBadgeForum}>
-                              <Text style={styles.premiumBadgeForumText}>⭐ Premium</Text>
-                            </View>
-                          )}
                         </View>
                         <Text style={styles.time}>{formatRelativeTime(activePost.createdAt, activePost.time)}</Text>
                       </View>
@@ -1141,19 +1114,6 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 6,
-  },
-  premiumBadgeForum: {
-    backgroundColor: '#FFF2E6',
-    borderWidth: 1,
-    borderColor: '#FFD9B3',
-    paddingHorizontal: 6,
-    paddingVertical: 2,
-    borderRadius: 8,
-  },
-  premiumBadgeForumText: {
-    color: colors.primary,
-    fontSize: 9,
-    fontWeight: 'bold',
   },
   time: {
     fontSize: 11,

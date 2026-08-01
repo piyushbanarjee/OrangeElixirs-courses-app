@@ -37,7 +37,6 @@ export default function AdminDashboardScreen({ navigation }) {
 
   // Stats State
   const [totalUsers, setTotalUsers] = useState(0);
-  const [premiumUsers, setPremiumUsers] = useState(0);
   const [statsLoading, setStatsLoading] = useState(false);
 
   // Courses CRUD State
@@ -50,7 +49,6 @@ export default function AdminDashboardScreen({ navigation }) {
   const [courseTitle, setCourseTitle] = useState('');
   const [courseCategory, setCourseCategory] = useState('FOUNDATION');
   const [courseDesc, setCourseDesc] = useState('');
-  const [courseIsPremium, setCourseIsPremium] = useState(true);
 
   // First Module Fields (Required for new courses)
   const [firstModuleTitle, setFirstModuleTitle] = useState('');
@@ -72,8 +70,6 @@ export default function AdminDashboardScreen({ navigation }) {
   const [isUploadingPdf, setIsUploadingPdf] = useState(false);
 
   // Permissions State
-  const [premiumEmail, setPremiumEmail] = useState('');
-  const [grantLoading, setGrantLoading] = useState(false);
   const [adminEmail, setAdminEmail] = useState('');
   const [grantAdminLoading, setGrantAdminLoading] = useState(false);
   const [adminsList, setAdminsList] = useState([]);
@@ -162,10 +158,6 @@ export default function AdminDashboardScreen({ navigation }) {
         }
       });
       setAdminsList(admins);
-      
-      const premiumSnap = await getDocs(collection(db, 'premium_users'));
-      const activePremium = premiumSnap.docs.filter(d => d.data().active).length;
-      setPremiumUsers(activePremium);
     } catch (e) {
       console.log('Error fetching stats', e);
     } finally {
@@ -362,7 +354,6 @@ export default function AdminDashboardScreen({ navigation }) {
     setCourseTitle('');
     setCourseCategory('FOUNDATION');
     setCourseDesc('');
-    setCourseIsPremium(true);
     setModuleTitle('');
     setModuleDuration('');
     setModuleVideoUrl('');
@@ -375,7 +366,6 @@ export default function AdminDashboardScreen({ navigation }) {
     setCourseTitle(courseObj.title);
     setCourseCategory(courseObj.category || 'FOUNDATION');
     setCourseDesc(courseObj.description);
-    setCourseIsPremium(courseObj.isPremium);
     setCourseModalVisible(true);
   };
 
@@ -390,7 +380,6 @@ export default function AdminDashboardScreen({ navigation }) {
         title: courseTitle.trim(),
         category: courseCategory.trim(),
         description: courseDesc.trim(),
-        isPremium: courseIsPremium,
         updatedAt: new Date().toISOString()
       };
 
@@ -532,30 +521,7 @@ export default function AdminDashboardScreen({ navigation }) {
     ]);
   };
 
-  // Premium & Admin Grants
-  const handleGrantPremium = async () => {
-    if (!premiumEmail.trim() || !premiumEmail.includes('@')) {
-      Alert.alert('Error', 'Please enter a valid email address.');
-      return;
-    }
-    setGrantLoading(true);
-    try {
-      const emailLower = premiumEmail.toLowerCase().trim();
-      await setDoc(doc(db, 'premium_users', emailLower), {
-        email: emailLower,
-        active: true,
-        updatedAt: new Date().toISOString()
-      }, { merge: true });
-      Alert.alert('Success', `Premium access granted to ${emailLower}`);
-      setPremiumEmail('');
-      fetchStats();
-    } catch (err) {
-      Alert.alert('Grant Premium Failed', err.message);
-    } finally {
-      setGrantLoading(false);
-    }
-  };
-
+  // Admin Grants
   const handleGrantAdmin = async () => {
     if (!adminEmail.trim() || !adminEmail.includes('@')) {
       Alert.alert('Error', 'Please enter a valid email address.');
@@ -797,11 +763,6 @@ export default function AdminDashboardScreen({ navigation }) {
                 <Text style={styles.statVal}>{totalUsers}</Text>
                 <Text style={styles.statLbl}>Registered Users</Text>
               </View>
-              <View style={[styles.statCard, { backgroundColor: '#F0FDF4' }]}>
-                <Ionicons name="ribbon" size={28} color="#15803D" />
-                <Text style={styles.statVal}>{premiumUsers}</Text>
-                <Text style={styles.statLbl}>Premium Users</Text>
-              </View>
             </View>
 
             <View style={styles.sectionHeader}>
@@ -820,9 +781,6 @@ export default function AdminDashboardScreen({ navigation }) {
                 <View key={item.id} style={styles.courseCard}>
                   <View style={styles.cardHeaderInfo}>
                     <Text style={styles.courseTitleText}>{item.title}</Text>
-                    <View style={[styles.badge, item.isPremium ? styles.premiumBadge : styles.freeBadge]}>
-                      <Text style={styles.badgeText}>{item.isPremium ? 'Premium' : 'Free'}</Text>
-                    </View>
                   </View>
                   <Text style={styles.courseDescText} numberOfLines={2}>{item.description}</Text>
                   
@@ -967,34 +925,8 @@ export default function AdminDashboardScreen({ navigation }) {
           </View>
         )}
 
-        {/* Tab 3: User Permissions */}
         {activeTab === 'permissions' && (
           <View style={styles.content}>
-            <Text style={styles.subtitle}>Grant Premium Account</Text>
-            <Text style={styles.helperText}>Add email addresses to bypass the subscription paywall.</Text>
-            
-            <TextInput
-              style={styles.input}
-              placeholder="student@example.com"
-              placeholderTextColor={colors.textMuted}
-              keyboardType="email-address"
-              autoCapitalize="none"
-              value={premiumEmail}
-              onChangeText={setPremiumEmail}
-            />
-
-            <TouchableOpacity 
-              style={styles.btnPrimary}
-              onPress={handleGrantPremium}
-              disabled={grantLoading}
-            >
-              <Text style={styles.btnText}>
-                {grantLoading ? 'Granting...' : 'Grant Premium Status'}
-              </Text>
-            </TouchableOpacity>
-
-            <View style={styles.divider} />
-
             {userRole === 'owner' && (
               <>
                 <Text style={styles.subtitle}>Grant Admin Privileges</Text>
@@ -1182,16 +1114,6 @@ export default function AdminDashboardScreen({ navigation }) {
                 value={courseDesc}
                 onChangeText={setCourseDesc}
               />
-
-              <View style={styles.switchContainer}>
-                <Text style={styles.label}>Requires Premium Access?</Text>
-                <Switch
-                  value={courseIsPremium}
-                  onValueChange={setCourseIsPremium}
-                  trackColor={{ false: '#ccc', true: colors.primary }}
-                  thumbColor={colors.white}
-                />
-              </View>
 
               {/* Part 1 requirements removed - courses can now be created empty and parts added later */}
 
@@ -1523,12 +1445,7 @@ const styles = StyleSheet.create({
     paddingVertical: 3,
     borderRadius: 12
   },
-  premiumBadge: {
-    backgroundColor: '#FFE6E6'
-  },
-  freeBadge: {
-    backgroundColor: '#E6FFFA'
-  },
+
   badgeText: {
     fontSize: 10,
     fontWeight: 'bold',

@@ -18,7 +18,6 @@ import { colors } from '../theme/colors';
 
 export default function ProfileScreen({ navigation }) {
   const currentUser = auth.currentUser;
-  const [isSubscribed, setIsSubscribed] = useState(false);
   const [userRole, setUserRole] = useState('user'); // 'user', 'admin', 'owner'
 
   useFocusEffect(
@@ -27,16 +26,6 @@ export default function ProfileScreen({ navigation }) {
       const getStatus = async () => {
         try {
           if (!currentUser) return;
-
-          // Check global premium status
-          if (currentUser.email) {
-            const premiumDoc = await getDoc(doc(db, 'premium_users', currentUser.email.toLowerCase()));
-            if (premiumDoc.exists() && premiumDoc.data().active) {
-              if (isActive) setIsSubscribed(true);
-            } else {
-              if (isActive) setIsSubscribed(false);
-            }
-          }
 
           // Check role from users collection
           const userDoc = await getDoc(doc(db, 'users', currentUser.uid));
@@ -57,7 +46,6 @@ export default function ProfileScreen({ navigation }) {
         } catch (error) {
           console.log('Profile status read error (graceful fallback):', error.message);
           if (isActive) {
-            setIsSubscribed(false);
             setUserRole('user');
           }
         }
@@ -91,8 +79,6 @@ export default function ProfileScreen({ navigation }) {
     name: currentUser?.displayName || 'Active Student',
     email: currentUser?.email || 'student@orangeelixers.com',
     photoURL: currentUser?.photoURL || null,
-    plan: isSubscribed ? 'Premium Subscriber' : 'Free Plan',
-    renewDate: isSubscribed ? 'June 15, 2026' : null,
   };
 
   const handleLogout = () => {
@@ -154,32 +140,6 @@ export default function ProfileScreen({ navigation }) {
           )}
         </TouchableOpacity>
         <Text style={styles.name}>{user.name}</Text>
-        <View style={[styles.planBadge, user.plan === 'Free Plan' ? { backgroundColor: '#888888' } : { backgroundColor: colors.primary }]}>
-          <Text style={styles.planBadgeText}>{user.plan}</Text>
-        </View>
-      </View>
-
-      {/* Subscription Card */}
-      <View style={styles.subscriptionCard}>
-        <Text style={styles.subscriptionLabel}>CURRENT PLAN</Text>
-        <Text style={styles.subscriptionPlan}>{user.plan}</Text>
-        {user.renewDate && (
-          <Text style={styles.renewDate}>Renews {user.renewDate}</Text>
-        )}
-        <TouchableOpacity 
-          style={[styles.manageButton, user.plan === 'Free Plan' && { backgroundColor: colors.primary }]}
-          onPress={() => {
-            if (user.plan === 'Free Plan') {
-              navigation.navigate('Courses');
-            } else {
-              Alert.alert('Orange Elixers Academy', 'Your active ₹2,000 course package provides unlimited lectures, discussions, and educational material. Enjoy learning!');
-            }
-          }}
-        >
-          <Text style={styles.manageButtonText}>
-            {user.plan === 'Free Plan' ? 'Upgrade to Premium' : 'Manage Subscription'}
-          </Text>
-        </TouchableOpacity>
       </View>
 
       {/* Settings */}
@@ -242,54 +202,6 @@ const styles = StyleSheet.create({
     fontWeight: 'bold',
     color: colors.textDark,
     marginBottom: 8,
-  },
-  planBadge: {
-    backgroundColor: colors.primary,
-    paddingHorizontal: 16,
-    paddingVertical: 4,
-    borderRadius: 20,
-  },
-  planBadgeText: {
-    color: colors.white,
-    fontSize: 13,
-    fontWeight: '600',
-  },
-  subscriptionCard: {
-    backgroundColor: colors.peach,
-    marginHorizontal: 20,
-    borderRadius: 16,
-    padding: 20,
-    marginBottom: 24,
-  },
-  subscriptionLabel: {
-    fontSize: 11,
-    color: colors.primary,
-    fontWeight: '700',
-    marginBottom: 4,
-  },
-  subscriptionPlan: {
-    fontSize: 22,
-    fontWeight: 'bold',
-    color: colors.textDark,
-    marginBottom: 4,
-  },
-  renewDate: {
-    fontSize: 13,
-    color: colors.textMuted,
-    marginBottom: 12,
-  },
-  manageButton: {
-    backgroundColor: colors.primary,
-    alignSelf: 'flex-start',
-    paddingHorizontal: 20,
-    paddingVertical: 8,
-    borderRadius: 20,
-    marginTop: 8,
-  },
-  manageButtonText: {
-    color: colors.white,
-    fontSize: 14,
-    fontWeight: '600',
   },
   settingsContainer: {
     marginHorizontal: 20,

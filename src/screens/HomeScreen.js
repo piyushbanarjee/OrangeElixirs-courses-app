@@ -65,13 +65,10 @@ export default function HomeScreen({ navigation }) {
         onPress={() => navigation.navigate('Courses')}
         activeOpacity={0.9}
       >
-        <View style={styles.premiumBadge}>
-          <Text style={styles.premiumBadgeText}>Premium Access</Text>
-        </View>
-        <Text style={styles.lockIcon}>🔒</Text>
+        <Text style={styles.courseIcon}>📚</Text>
         <Text style={styles.coursesCardTitle}>22-Day Money Masterclass</Text>
         <Text style={styles.coursesCardSubtitle}>
-          Become a finance wizard! Simple daily lessons on savings, investing, and stocks. Only ₹2,000.
+          Become a finance wizard! Simple daily lessons on savings, investing, and stocks.
         </Text>
       </TouchableOpacity>
 
@@ -184,20 +181,7 @@ const styles = StyleSheet.create({
     shadowRadius: 8,
     elevation: 4,
   },
-  premiumBadge: {
-    backgroundColor: 'rgba(255, 255, 255, 0.25)',
-    alignSelf: 'flex-start',
-    paddingHorizontal: 12,
-    paddingVertical: 4,
-    borderRadius: 20,
-    marginBottom: 12,
-  },
-  premiumBadgeText: {
-    color: colors.white,
-    fontSize: 12,
-    fontWeight: '600',
-  },
-  lockIcon: {
+  courseIcon: {
     fontSize: 28,
     alignSelf: 'flex-end',
     marginTop: -30,

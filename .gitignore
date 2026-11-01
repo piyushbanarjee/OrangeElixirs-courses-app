@@ -31,7 +31,15 @@ yarn-error.*
 *.pem
 
 # local env files
+.env
+.env.*
+!.env.example
+.secret.local
 .env*.local
+*-debug.log
+.firebase/
+.site-preview/
+.site-artifacts/
 
 # typescript
 *.tsbuildinfo

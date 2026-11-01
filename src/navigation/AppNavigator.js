@@ -7,7 +7,6 @@ import {Ionicons} from '@expo/vector-icons'
 
 import SplashScreen from '../screens/SplashScreen';
 import SignUpScreen from '../screens/SignUpScreen';
-import LoginScreen from '../screens/LoginScreen';
 import HomeScreen from '../screens/HomeScreen';
 import ForumScreen from '../screens/ForumScreen';
 import CoursesScreen from '../screens/CoursesScreen';
@@ -15,10 +14,12 @@ import ProfileScreen from '../screens/ProfileScreen';
 import PinSetupScreen from '../screens/PinSetupScreen';
 import PinLoginScreen from '../screens/PinLoginScreen';
 import CoursePlayerScreen from '../screens/CoursePlayerScreen';
-import AdminDashboardScreen from '../screens/AdminDashboardScreen';
-import CourseManagerScreen from '../screens/CourseManagerScreen';
 import PdfViewerScreen from '../screens/PdfViewerScreen';
+import NotificationsScreen from '../screens/NotificationsScreen';
+import CourseDetailsScreen from '../screens/CourseDetailsScreen';
+import PurchaseHistoryScreen from '../screens/PurchaseHistoryScreen';
 import {colors} from '../theme/colors';
+import { protectScreen } from './ProtectedScreen';
 
 
 const Stack = createNativeStackNavigator();
@@ -54,22 +55,29 @@ function MainTabs(){
     );
 }
 
+const ProtectedMain = protectScreen(MainTabs);
+const ProtectedPlayer = protectScreen(CoursePlayerScreen);
+const ProtectedPdf = protectScreen(PdfViewerScreen);
+const ProtectedNotifications = protectScreen(NotificationsScreen);
+const ProtectedDetails = protectScreen(CourseDetailsScreen);
+const ProtectedPurchases = protectScreen(PurchaseHistoryScreen);
+
 export default function AppNavigator(){
     return(
         <NavigationContainer>
             <Stack.Navigator screenOptions={{headerShown:false}}>
                 <Stack.Screen name= "Splash" component={SplashScreen}/>
                 <Stack.Screen name= "SignUp" component={SignUpScreen}/>
-                <Stack.Screen name= "Login" component={LoginScreen}/>
-                <Stack.Screen name= "Main" component={MainTabs}/>
+                <Stack.Screen name= "Main" component={ProtectedMain}/>
                 <Stack.Screen name="PinSetup" component={PinSetupScreen} />
                 <Stack.Screen name="PinLogin" component={PinLoginScreen} />
-                <Stack.Screen name="CoursePlayer" component={CoursePlayerScreen} />
-                <Stack.Screen name="AdminDashboard" component={AdminDashboardScreen} />
-                <Stack.Screen name="CourseManager" component={CourseManagerScreen} />
+                <Stack.Screen name="Notifications" component={ProtectedNotifications} />
+                <Stack.Screen name="CourseDetails" component={ProtectedDetails} />
+                <Stack.Screen name="PurchaseHistory" component={ProtectedPurchases} />
+                <Stack.Screen name="CoursePlayer" component={ProtectedPlayer} />
                 <Stack.Screen 
                     name="PdfViewer" 
-                    component={PdfViewerScreen} 
+                    component={ProtectedPdf}
                     options={({ route }) => ({ 
                         headerShown: true, 
                         title: route.params?.title || 'Notes',

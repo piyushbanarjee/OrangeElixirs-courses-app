@@ -16,13 +16,22 @@ import { Video, ResizeMode, Audio, InterruptionModeIOS, InterruptionModeAndroid 
 import * as ScreenOrientation from 'expo-screen-orientation';
 import * as NavigationBar from 'expo-navigation-bar';
 import { auth, db } from '../config/firebase';
-import { doc, getDoc, setDoc } from 'firebase/firestore';
+import { doc, onSnapshot } from 'firebase/firestore';
+import { useIsFocused } from '@react-navigation/native';
+import { useCourse } from '../hooks/useCourse';
+import { useLessonMedia } from '../hooks/useLessonMedia';
+import { studentApi } from '../services/studentApi';
+import { completedProgress, remainingAccess } from '../domain/learning.mjs';
 import { colors } from '../theme/colors';
 
 const { width } = Dimensions.get('window');
 
 export default function CoursePlayerScreen({ route, navigation }) {
-  const { course } = route.params || {};
+  const courseId = route.params?.courseId;
+  const { course, loading: loadingCourse, error: courseError, clockOffset, reload } = useCourse(courseId);
+  const focused = useIsFocused();
+  const [now, setNow] = useState(Date.now());
+  const access = remainingAccess(course?.access, now + clockOffset);
 
   const activeCourse = {
     title: course?.title || 'Course Details',
@@ -34,6 +43,23 @@ export default function CoursePlayerScreen({ route, navigation }) {
   const [activeModule, setActiveModule] = useState(activeCourse.modules[0] || null);
   const [completedModules, setCompletedModules] = useState([]);
   const [loadingProgress, setLoadingProgress] = useState(true);
+  const [progressError, setProgressError] = useState('');
+  const [playbackError, setPlaybackError] = useState('');
+  const attemptedCompletion = useRef(new Set());
+  const playbackMemory = useRef({});
+  const currentSource = useRef(null);
+  const resumeTarget = useRef(null);
+  const { media, loading: loadingMedia, error: mediaError, retry: retryMedia } = useLessonMedia(courseId, activeModule?.id, 'video', focused && !loadingCourse && access.state === 'active' && Boolean(activeModule?.hasVideo));
+  const resume = playbackMemory.current[activeModule?.id] || { position: 0, shouldPlay: false };
+  if (!media?.videoUrl) currentSource.current = null;
+  else if (currentSource.current !== media.videoUrl) {
+    currentSource.current = media.videoUrl;
+    resumeTarget.current = { ...resume, moduleId: activeModule.id, url: media.videoUrl };
+  }
+  useEffect(() => { const timer = setInterval(() => setNow(Date.now()), 1000); return () => clearInterval(timer); }, []);
+  useEffect(() => {
+    if (course) setActiveModule(previous => course.modules.find(m => m.id === previous?.id) || course.modules[0] || null);
+  }, [course]);
 
   // Video Player States
   const videoRef = useRef(null);
@@ -47,32 +73,37 @@ export default function CoursePlayerScreen({ route, navigation }) {
   const [isHolding2x, setIsHolding2x] = useState(false);
   const [skipText, setSkipText] = useState(null); // e.g., '+10s' or '-10s'
   const [isFullscreen, setIsFullscreen] = useState(false);
+  useEffect(() => {
+    if (!focused || access.state !== 'active') {
+      videoRef.current?.pauseAsync().catch(() => {});
+      setIsFullscreen(false);
+      if (focused) ScreenOrientation.lockAsync(ScreenOrientation.OrientationLock.PORTRAIT_UP).catch(() => {});
+      StatusBar.setHidden(false);
+      NavigationBar.setVisibilityAsync('visible').catch(() => {});
+    }
+  }, [focused, access.state]);
 
   let controlsTimeout = useRef(null);
   let skipTextTimeout = useRef(null);
   
-  const courseId = course?.id || 'default_course';
-
   useEffect(() => {
-    const fetchProgress = async () => {
-      const user = auth.currentUser;
-      if (user) {
-        try {
-          const progressDoc = await getDoc(doc(db, 'users', user.uid, 'user_progress', courseId));
-          if (progressDoc.exists()) {
-            setCompletedModules(progressDoc.data().completedModuleIds || []);
-          }
-        } catch (error) {
-          console.error("Error fetching progress:", error);
-        }
-      }
-      setLoadingProgress(false);
-    };
-    fetchProgress();
+    const uid = auth.currentUser?.uid;
+    setLoadingProgress(true);
+    if (!uid || !courseId) { setLoadingProgress(false); return; }
+    return onSnapshot(doc(db, 'users', uid, 'user_progress', courseId), snapshot => {
+      setCompletedModules(snapshot.data()?.completedModuleIds || []); setLoadingProgress(false);
+    }, () => { setProgressError('Could not load progress. Please reopen the course.'); setLoadingProgress(false); });
   }, [courseId]);
 
-  const completedCount = completedModules.length;
-  const progress = Math.round((completedCount / activeCourse.modules.length) * 100);
+  const progress = completedProgress(activeCourse.modules, completedModules).percent;
+  const recordCompletion = async (moduleId) => {
+    if (loadingProgress || attemptedCompletion.current.has(moduleId) || completedModules.includes(moduleId)) return;
+    attemptedCompletion.current.add(moduleId); setProgressError('');
+    try {
+      await studentApi(`/courses/${courseId}/progress`, { moduleId });
+      setCompletedModules(previous => [...new Set([...previous, moduleId])]);
+    } catch (e) { setProgressError(e.message); }
+  };
 
   // Auto-hide controls
   useEffect(() => {
@@ -205,10 +236,10 @@ export default function CoursePlayerScreen({ route, navigation }) {
     return `${m}:${s < 10 ? '0' : ''}${s}`;
   };
 
-  const handleDownloadPdf = (pdfUrl) => {
-    if (!pdfUrl) return;
+  const handleDownloadPdf = () => {
+    if (!activeModule?.hasPdf) return;
     navigation.navigate('PdfViewer', { 
-      pdfUrl, 
+      courseId, moduleId: activeModule.id,
       title: activeModule.title + ' Notes' 
     });
   };
@@ -237,6 +268,9 @@ export default function CoursePlayerScreen({ route, navigation }) {
     );
   };
 
+  if (loadingCourse || courseError || access.state !== 'active') {
+    return <SafeAreaView style={styles.container}><TouchableOpacity style={styles.backButton} onPress={() => navigation.goBack()}><Text style={styles.backText}>← Back</Text></TouchableOpacity><View style={styles.accessPanel}><Text style={styles.accessMessage}>{loadingCourse ? 'Loading your course…' : courseError || access.label}</Text>{!loadingCourse && <TouchableOpacity onPress={reload}><Text style={styles.backText}>Refresh access</Text></TouchableOpacity>}</View></SafeAreaView>;
+  }
   if (!activeModule) {
     return (
       <SafeAreaView style={styles.container}>
@@ -265,29 +299,29 @@ export default function CoursePlayerScreen({ route, navigation }) {
           isFullscreen ? styles.videoContainerFullscreen : styles.videoContainer,
           isFullscreen && { width: windowWidth, height: windowHeight }
         ]}>
-          {activeModule.videoUrl ? (
+          {activeModule.hasVideo && media?.videoUrl ? (
             <View style={styles.videoTouchable}>
               <Video
                 ref={videoRef}
                 style={styles.video}
-                source={{ uri: activeModule.videoUrl }}
+                source={{ uri: media.videoUrl }}
+                shouldPlay={focused && resume.shouldPlay}
+                onLoad={(loaded) => {
+                  const target = resumeTarget.current;
+                  if (target?.url === media.videoUrl && target.moduleId === activeModule.id) {
+                    if (target.position > 0) videoRef.current?.setPositionAsync(Math.min(target.position, loaded.durationMillis || target.position));
+                    resumeTarget.current = null;
+                  }
+                }}
+                onError={() => setPlaybackError('Could not play this lesson. Check your connection and retry.')}
                 resizeMode={ResizeMode.CONTAIN}
                 onPlaybackStatusUpdate={(s) => {
                   setStatus(s);
+                  if (s.isLoaded) playbackMemory.current[activeModule.id] = { position: s.positionMillis, shouldPlay: s.shouldPlay };
                   // Auto mark complete at 90%
                   if (s.isLoaded && s.durationMillis) {
                     const percent = s.positionMillis / s.durationMillis;
-                    if (percent >= 0.9 && !completedModules.includes(activeModule.id)) {
-                      const newCompleted = [...completedModules, activeModule.id];
-                      setCompletedModules(newCompleted);
-                      const user = auth.currentUser;
-                      if (user) {
-                        setDoc(doc(db, 'users', user.uid, 'user_progress', courseId), {
-                          completedModuleIds: newCompleted,
-                          updatedAt: new Date().toISOString()
-                        }, { merge: true }).catch(err => console.error("Error saving progress:", err));
-                      }
-                    }
+                    if (percent >= 0.9) recordCompletion(activeModule.id);
                   }
                 }}
               />
@@ -359,7 +393,8 @@ export default function CoursePlayerScreen({ route, navigation }) {
             <View style={styles.videoPlaceholder}>
               <Text style={styles.playIcon}>▶</Text>
               <Text style={styles.videoTitle}>{activeModule.title}</Text>
-              <Text style={styles.videoSubtitle}>(No video URL provided)</Text>
+              <Text style={styles.videoSubtitle}>{loadingMedia ? 'Loading your lesson…' : mediaError || (activeModule.hasVideo ? 'Preparing video…' : 'Open the study notes below.')}</Text>
+              {mediaError && <TouchableOpacity onPress={retryMedia}><Text style={styles.backText}>Retry lesson</Text></TouchableOpacity>}
             </View>
           )}
         </View>
@@ -394,11 +429,15 @@ export default function CoursePlayerScreen({ route, navigation }) {
           <Text style={styles.courseTitle}>{activeCourse.title}</Text>
           <Text style={styles.courseDescription}>{activeCourse.description}</Text>
 
-          {activeModule?.pdfUrl && (
-            <TouchableOpacity style={styles.pdfButton} onPress={() => handleDownloadPdf(activeModule.pdfUrl)}>
+          {activeModule?.hasPdf && (
+            <TouchableOpacity style={styles.pdfButton} onPress={handleDownloadPdf}>
               <Text style={styles.pdfButtonText}>📄 Open Study Notes (PDF)</Text>
             </TouchableOpacity>
           )}
+          {!activeModule.hasVideo && activeModule.hasPdf && !completedModules.includes(activeModule.id) && <TouchableOpacity style={styles.pdfButton} onPress={() => recordCompletion(activeModule.id)}><Text style={styles.pdfButtonText}>Mark lesson complete</Text></TouchableOpacity>}
+          <Text style={{ color: colors.primary, marginBottom: 12 }}>{access.label}</Text>
+          {playbackError ? <TouchableOpacity onPress={() => { setPlaybackError(''); retryMedia(); }}><Text style={{ color: colors.coral, marginBottom: 12 }}>{playbackError} Tap to retry.</Text></TouchableOpacity> : null}
+          {progressError ? <TouchableOpacity onPress={() => { attemptedCompletion.current.delete(activeModule.id); recordCompletion(activeModule.id); }}><Text style={{ color: colors.coral, marginBottom: 12 }}>{progressError} Tap to retry saving.</Text></TouchableOpacity> : null}
 
           {/* Progress */}
           <View style={styles.progressContainer}>
@@ -441,6 +480,8 @@ export default function CoursePlayerScreen({ route, navigation }) {
 
 const styles = StyleSheet.create({
   container: { flex: 1, backgroundColor: colors.background },
+  accessPanel: { flex: 1, padding: 24, justifyContent: 'center', alignItems: 'center', gap: 18 },
+  accessMessage: { fontSize: 16, color: colors.textDark, textAlign: 'center', lineHeight: 24 },
   backButton: { paddingHorizontal: 20, paddingVertical: 12 },
   backText: { fontSize: 16, color: colors.primary, fontWeight: '600' },
   

@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState } from 'react';
 import {
   View,
   Text,
@@ -12,51 +12,20 @@ import { signInWithCredential, GoogleAuthProvider } from 'firebase/auth';
 import { doc, setDoc, getDoc } from 'firebase/firestore';
 import { auth, db } from '../config/firebase';
 import { colors } from '../theme/colors';
-
-// ==========================================
-// CONFIGURATION PLACEHOLDER
-// ==========================================
-// 1. Go to Firebase Console -> Authentication -> Sign-in method -> Google.
-// 2. Expand the "Web SDK configuration" section.
-// 3. Copy the "Web client ID" and paste it here.
-const WEB_CLIENT_ID = '1093060876224-fohic435ar0g8te0f4e0mr07cb169gtd.apps.googleusercontent.com';
+import { configureGoogleSignIn } from '../config/google';
+import { authorizePinChange, lockSession } from '../security/session';
 
 export default function SignUpScreen({ navigation }) {
   const [loading, setLoading] = useState(false);
 
-  useEffect(() => {
-    // Configure Google Sign-In only if we have a valid Web Client ID
-    if (WEB_CLIENT_ID !== 'YOUR_WEB_CLIENT_ID') {
-      GoogleSignin.configure({
-        webClientId: WEB_CLIENT_ID,
-        offlineAccess: false,
-      });
-    }
-  }, []);
-
   const handleGoogleSignIn = async () => {
-    // ----------------------------------------
-    // FALLBACK SIMULATION FOR TESTING
-    // ----------------------------------------
-    if (WEB_CLIENT_ID === 'YOUR_WEB_CLIENT_ID') {
-      Alert.alert(
-        'Developer Simulation Mode',
-        'Google Sign-In code is fully wired! 🚀\n\nSince "YOUR_WEB_CLIENT_ID" has not been configured yet, we will simulate a successful Google Auth flow so you can test the PIN setup and main app navigation.\n\nTo wire this to a live Firebase project, follow the step-by-step instructions in the developer guide.',
-        [
-          {
-            text: 'Continue to PIN Setup',
-            onPress: () => navigation.replace('PinSetup'),
-          },
-        ]
-      );
-      return;
-    }
-
     // ----------------------------------------
     // PRODUCTION FIREBASE GOOGLE SIGN-IN
     // ----------------------------------------
     setLoading(true);
     try {
+      lockSession();
+      configureGoogleSignIn();
       await GoogleSignin.hasPlayServices({ showPlayServicesUpdateDialog: true });
       await GoogleSignin.signOut().catch(() => {}); // Force account picker every time
       const response = await GoogleSignin.signIn();
@@ -73,26 +42,19 @@ export default function SignUpScreen({ navigation }) {
       const userCredential = await signInWithCredential(auth, credential);
       const user = userCredential.user;
 
-      console.log('Firebase User logged in successfully:', user.email);
-
-      // Auto-provision user record in the 'users' collection, preserving any existing role
+      // Authority fields are only written on initial creation, never during profile sync.
       const userDocRef = doc(db, 'users', user.uid);
       const userDocSnap = await getDoc(userDocRef);
-      let role = 'user';
-      if (userDocSnap.exists() && userDocSnap.data().role) {
-        role = userDocSnap.data().role;
-      }
-
       await setDoc(userDocRef, {
         uid: user.uid,
         email: user.email.toLowerCase(),
         displayName: user.displayName || 'Active Student',
         photoURL: user.photoURL || null,
-        role: role,
+        ...(!userDocSnap.exists() ? { role: 'user' } : {}),
         updatedAt: new Date().toISOString()
       }, { merge: true });
 
-      // Successfully authenticated! Navigate to PIN Setup
+      authorizePinChange(user.uid);
       navigation.replace('PinSetup');
     } catch (error) {
       console.error('Google Sign-In Error:', error);
@@ -116,7 +78,7 @@ export default function SignUpScreen({ navigation }) {
   return (
     <View style={styles.container}>
       <View style={styles.logoContainer}>
-        <Text style={styles.logo}>Orange Elixers</Text>
+        <Text style={styles.logo}>Orange Elixirs</Text>
         <View style={styles.underline} />
         <Text style={styles.tagline}>Your journey starts here</Text>
       </View>
@@ -200,15 +162,6 @@ const styles = StyleSheet.create({
     fontSize: 16,
     color: colors.textDark,
     fontWeight: '500',
-  },
-  adminLink: {
-    marginTop: 24,
-    alignItems: 'center',
-  },
-  adminLinkText: {
-    color: colors.textMuted,
-    fontSize: 14,
-    fontWeight: 'bold',
   },
   terms: {
     fontSize: 12,

@@ -1,0 +1,93 @@
+import { describe, test, before, after, beforeEach } from 'node:test';
+import assert from 'node:assert/strict';
+import request from 'supertest';
+import { initializeApp, deleteApp } from 'firebase-admin/app';
+import { getFirestore } from 'firebase-admin/firestore';
+import { createStudentApi } from '../student-api.mjs';
+
+describe('Student learning service', { skip: !process.env.FIRESTORE_EMULATOR_HOST }, () => {
+  let instance, db, app;
+  let clock = Date.parse('2026-11-01T00:00:00Z');
+  const as = (method, path, uid = 'alice') => request(app)[method](path).set('Authorization', `Bearer ${uid}`);
+  const course = (pricePaise = 200000) => ({ title: 'Markets', category: 'FOUNDATION', description: 'Learn investing', pricePaise, accessDays: 22, status: 'published',
+    modules: [{ id: 'lesson', title: 'First lesson', videoUrl: 'https://media.b-cdn.net/video.mp4', pdfUrl: 'https://media.b-cdn.net/notes.pdf' }] });
+  const enroll = (uid = 'alice', status = 'active', expiry = clock + 86400000) => db.doc(`users/${uid}/enrollments/course`).set({ status, courseId: 'course', expiresAt: new Date(expiry).toISOString(), accessDays: 22, pricePaise: 200000 });
+  before(() => {
+    instance = initializeApp({ projectId: 'demo-orangeelixers' }, 'student-tests'); db = getFirestore(instance);
+    const auth = { verifyIdToken: async token => { if (token === 'expired') throw new Error('Expired'); return { uid: token, email_verified: true, firebase: { sign_in_provider: 'google.com' } }; } };
+    app = createStudentApi({ db, auth, now: () => clock, signMedia: (url, expiry) => ({ url: `${url}?token=signed`, expiresAt: new Date(Math.min(expiry, clock + 900000)).toISOString() }), logger: { error: () => {} } });
+  });
+  after(async () => { await deleteApp(instance); });
+  beforeEach(async () => {
+    clock = Date.parse('2026-11-01T00:00:00Z');
+    await fetch(`http://${process.env.FIRESTORE_EMULATOR_HOST}/emulator/v1/projects/demo-orangeelixers/databases/(default)/documents`, { method: 'DELETE' });
+    await db.doc('courses/course').set(course());
+  });
+  test('catalog and details require Google authentication and never include media URLs', async () => {
+    await request(app).get('/catalog').expect(401); await as('get', '/catalog', 'expired').expect(401);
+    const response = await as('get', '/catalog').expect(200);
+    assert.equal(response.body.items.length, 1); assert.equal(JSON.stringify(response.body).includes('https://'), false);
+    const details = await as('get', '/courses/course').expect(200); assert.equal(details.body.course.modules[0].hasPdf, true);
+  });
+  test('direct media access is denied without enrollment, after expiry and after revocation', async () => {
+    await as('get', '/courses/course/modules/lesson/media').expect(403);
+    await enroll('alice', 'active', clock); await as('get', '/courses/course/modules/lesson/media').expect(403);
+    await enroll('alice', 'revoked'); await as('get', '/courses/course/modules/lesson/media').expect(403);
+    await enroll('bob'); await as('get', '/courses/course/modules/lesson/media').expect(403);
+  });
+  test('media is available only for the correct user and actual lesson; PDFs are checked separately', async () => {
+    await enroll(); const response = await as('get', '/courses/course/modules/lesson/media').expect(200);
+    assert.match(response.body.videoUrl, /token=signed/); assert.equal(response.body.pdfUrl, null);
+    const pdf = await as('get', '/courses/course/modules/lesson/media?kind=pdf').expect(200); assert.ok(pdf.body.pdfUrl); assert.equal(pdf.body.videoUrl, null);
+    await as('get', '/courses/course/modules/missing/media').expect(404);
+    clock += 86400001; await as('get', '/courses/course/modules/lesson/media').expect(403);
+  });
+  test('changing course terms does not extend or shorten an existing enrollment', async () => {
+    await enroll(); const original = (await db.doc('users/alice/enrollments/course').get()).data();
+    await db.doc('courses/course').update({ pricePaise: 500000, accessDays: 7 });
+    const response = await as('get', '/courses/course').expect(200);
+    assert.equal(response.body.course.pricePaise, 500000); assert.equal(response.body.course.accessDays, 7);
+    assert.equal(response.body.course.access.accessDays, 22); assert.equal(response.body.course.access.expiresAt, original.expiresAt);
+  });
+  test('paid courses never grant access through the free enrollment endpoint', async () => {
+    await as('post', '/courses/course/enroll').send({ pricePaise: 0, status: 'purchased' }).expect(409);
+    assert.equal((await db.doc('users/alice/enrollments/course').get()).exists, false);
+    assert.equal((await db.collection('users/alice/purchases').get()).empty, true);
+  });
+  test('concurrent free enrollment requests create only one immutable purchase and expiry', async () => {
+    await db.doc('courses/course').update({ pricePaise: 0 });
+    await Promise.all([as('post', '/courses/course/enroll').send({}).expect(200), as('post', '/courses/course/enroll').send({}).expect(200)]);
+    assert.equal((await db.collection('users/alice/purchases').get()).size, 1);
+    const first = (await db.doc('users/alice/enrollments/course').get()).data();
+    clock += 3600000; await as('post', '/courses/course/enroll').send({}).expect(200);
+    assert.equal((await db.doc('users/alice/enrollments/course').get()).data().expiresAt, first.expiresAt);
+    assert.equal(first.pricePaise, 0); assert.equal(first.accessDays, 22);
+  });
+  test('archiving closes enrollment while retaining access for an existing learner', async () => {
+    await enroll(); await db.doc('courses/course').update({ status: 'archived' });
+    const catalog = await as('get', '/catalog').expect(200); assert.equal(catalog.body.items.length, 0);
+    await as('get', '/courses/course/modules/lesson/media').expect(200);
+    await as('get', '/courses/course', 'bob').expect(404);
+    const learning = await as('get', '/my-courses').expect(200); assert.equal(learning.body.items.length, 1);
+  });
+  test('free re-enrollment does not override withdrawn access and forum bans do not remove course access', async () => {
+    await db.doc('courses/course').update({ pricePaise: 0 });
+    await enroll('alice', 'revoked'); await as('post', '/courses/course/enroll').send({}).expect(403);
+    await enroll(); await db.doc('users/alice').set({ isBlockedIndefinitely: true });
+    await as('get', '/courses/course/modules/lesson/media').expect(200);
+  });
+  test('progress merges concurrent completions and rejects missing or unauthorized lessons', async () => {
+    await as('post', '/courses/course/progress').send({ moduleId: 'lesson' }).expect(403);
+    await enroll(); await db.doc('courses/course').update({ modules: [...course().modules, { id: 'two', title: 'Two' }] });
+    await Promise.all([as('post', '/courses/course/progress').send({ moduleId: 'lesson' }).expect(200), as('post', '/courses/course/progress').send({ moduleId: 'two' }).expect(200)]);
+    const progress = (await db.doc('users/alice/user_progress/course').get()).data(); assert.deepEqual(progress.completedModuleIds.sort(), ['lesson', 'two']);
+    await as('post', '/courses/course/progress').send({ moduleId: 'missing' }).expect(404);
+    await enroll('alice', 'refunded'); await as('post', '/courses/course/progress').send({ moduleId: 'lesson' }).expect(403);
+  });
+  test('purchase history belongs to one account and never exposes receipt tokens', async () => {
+    await db.doc('users/alice/purchases/purchase').set({ courseId: 'course', courseTitle: 'Original title', pricePaise: 200000, purchaseToken: 'private-token', accessDays: 22, status: 'completed', purchasedAt: '2026-11-01' });
+    const response = await as('get', '/purchases').expect(200); assert.equal(response.body.items.length, 1);
+    assert.equal(response.body.items[0].courseTitle, 'Original title'); assert.equal(JSON.stringify(response.body).includes('private-token'), false);
+    const other = await as('get', '/purchases', 'bob').expect(200); assert.equal(other.body.items.length, 0);
+  });
+});

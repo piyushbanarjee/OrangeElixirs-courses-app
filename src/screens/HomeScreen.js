@@ -16,6 +16,8 @@ export default function HomeScreen({ navigation }) {
   // Extract first name dynamically for a simple, friendly greeting (perfect for 12-14 y/o)
   const userName = currentUser?.displayName ? currentUser.displayName.split(' ')[0] : 'Student';
   const userPhoto = currentUser?.photoURL || null;
+  const hour = new Date().getHours();
+  const greeting = hour < 12 ? 'Good morning' : hour < 17 ? 'Good afternoon' : 'Good evening';
 
   return (
     <SafeAreaView style={styles.container}>
@@ -31,15 +33,15 @@ export default function HomeScreen({ navigation }) {
             </Text>
           </View>
         )}
-        <Text style={styles.brandName}>Orange Elixers</Text>
-        <TouchableOpacity>
+        <Text style={styles.brandName}>Orange Elixirs</Text>
+        <TouchableOpacity accessibilityLabel="Notifications" onPress={() => navigation.navigate('Notifications')}>
           <Text style={styles.bell}>🔔</Text>
         </TouchableOpacity>
       </View>
 
       {/* Greeting */}
       <View style={styles.greetingContainer}>
-        <Text style={styles.greeting}>Good morning, {userName} 👋</Text>
+        <Text style={styles.greeting}>{greeting}, {userName} 👋</Text>
         <Text style={styles.subGreeting}>Let's learn something exciting today!</Text>
       </View>
 
@@ -55,7 +57,7 @@ export default function HomeScreen({ navigation }) {
         <Text style={styles.forumIcon}>💬</Text>
         <Text style={styles.cardTitle}>Educational Forum</Text>
         <Text style={styles.cardSubtitle}>
-          Ask finance questions, join discussion rooms, and learn with friends. No subscription required!
+          Ask finance questions and learn with the community. Free for all students!
         </Text>
       </TouchableOpacity>
 
@@ -66,7 +68,7 @@ export default function HomeScreen({ navigation }) {
         activeOpacity={0.9}
       >
         <Text style={styles.courseIcon}>📚</Text>
-        <Text style={styles.coursesCardTitle}>22-Day Money Masterclass</Text>
+        <Text style={styles.coursesCardTitle}>Explore finance courses</Text>
         <Text style={styles.coursesCardSubtitle}>
           Become a finance wizard! Simple daily lessons on savings, investing, and stocks.
         </Text>

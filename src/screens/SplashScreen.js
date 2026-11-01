@@ -1,20 +1,30 @@
 import React, { useEffect } from 'react';
 import { View, Text, StyleSheet, ActivityIndicator } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import { pinStore } from '../security/pin';
+import { lockSession } from '../security/session';
 import { onAuthStateChanged } from 'firebase/auth';
 import { auth } from '../config/firebase';
 import { colors } from '../theme/colors';
 
 export default function SplashScreen({ navigation }) {
   useEffect(() => {
+    lockSession();
+    let timer;
+    let active = true;
     // Listen for Firebase auth state initialization
     const unsubscribe = onAuthStateChanged(auth, async (user) => {
       // Timeout to show the beautiful branded splash screen for a moment
-      setTimeout(async () => {
+      clearTimeout(timer);
+      timer = setTimeout(async () => {
+        if (!active) return;
         if (user) {
           // 1. User is authenticated, check if they have configured a PIN
           try {
-            const savedPin = await AsyncStorage.getItem('user_pin');
+            // The old device-wide PIN cannot safely be assigned to an account.
+            await AsyncStorage.removeItem('user_pin');
+            const savedPin = await pinStore.hasPin(user.uid);
+            if (!active || auth.currentUser?.uid !== user.uid) return;
             if (savedPin) {
               // PIN exists -> Securely lock app and ask for PIN/Biometrics
               navigation.replace('PinLogin');
@@ -24,7 +34,7 @@ export default function SplashScreen({ navigation }) {
             }
           } catch (err) {
             console.error('Error checking PIN on boot:', err);
-            navigation.replace('PinSetup');
+            if (active) navigation.replace('SignUp');
           }
         } else {
           // 2. User is guest -> Must authenticate first
@@ -33,12 +43,12 @@ export default function SplashScreen({ navigation }) {
       }, 1500);
     });
 
-    return () => unsubscribe();
+    return () => { active = false; clearTimeout(timer); unsubscribe(); };
   }, []);
 
   return (
     <View style={styles.container}>
-      <Text style={styles.logo}>Orange Elixers</Text>
+      <Text style={styles.logo}>Orange Elixirs</Text>
       <View style={styles.underline} />
       <ActivityIndicator size="small" color={colors.primary} style={styles.loader} />
     </View>

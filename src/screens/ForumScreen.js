@@ -9,7 +9,6 @@ import {
   Modal,
   Image,
   Alert,
-  KeyboardAvoidingView,
   Platform,
   ActivityIndicator,
   Keyboard,
@@ -17,10 +16,8 @@ import {
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { 
   collection, 
-  getDocs, 
   addDoc, 
   query, 
-  where,
   orderBy, 
   doc, 
   updateDoc, 
@@ -89,7 +86,6 @@ export default function ForumScreen({ route, navigation }) {
   const [newTitle, setNewTitle] = useState('');
   const [newContent, setNewContent] = useState('');
   const [loading, setLoading] = useState(true);
-  const [userRole, setUserRole] = useState('user');
   const [isBlocked, setIsBlocked] = useState(false);
   const [editingPostId, setEditingPostId] = useState(null);
   const [currentUser, setCurrentUser] = useState(auth.currentUser);
@@ -160,15 +156,15 @@ export default function ForumScreen({ route, navigation }) {
     return unsubscribe;
   }, []);
 
-  // Fetch subscription, admin status, and posts on load
+  // Observe the student's forum participation status.
   useEffect(() => {
     if (currentUser?.email) {
-      // Listen to user's role and block status
+      // Privileged moderation lives exclusively in the web portal.
       const userUnsub = onSnapshot(doc(db, 'users', currentUser.uid), 
         (docSnap) => {
           if (docSnap.exists()) {
             const data = docSnap.data();
-            setUserRole(data.role || (data.isAdmin ? 'admin' : 'user'));
+
             
             if (data.blockedUntil && data.blockedUntil > Date.now()) {
               setIsBlocked(true);
@@ -178,7 +174,7 @@ export default function ForumScreen({ route, navigation }) {
               setIsBlocked(false);
             }
           } else {
-            setUserRole('user');
+
             setIsBlocked(false);
           }
         },
@@ -230,7 +226,7 @@ export default function ForumScreen({ route, navigation }) {
     );
 
     return unsubscribe;
-  }, [userRole, currentUser]);
+  }, [currentUser]);
 
   // Comments Listener
   useEffect(() => {
@@ -261,17 +257,7 @@ export default function ForumScreen({ route, navigation }) {
     return unsubscribe;
   }, [selectedPost]);
 
-  // Self-healing: sync the post document's comments counter field to match the subcollection replies count
-  useEffect(() => {
-    if (activePost && comments.length !== activePost.comments) {
-      const postRef = doc(db, 'forum_posts', activePost.id);
-      updateDoc(postRef, {
-        comments: comments.length
-      }).catch(err => {
-        console.error("Auto-sync comments counter failed:", err);
-      });
-    }
-  }, [comments, activePost]);
+  // Comment counts are maintained by a trusted backend trigger.
 
   // Tree helper to display threaded comments
   const getThreadedComments = () => {
@@ -342,6 +328,7 @@ export default function ForumScreen({ route, navigation }) {
         });
       } else {
         await addDoc(collection(db, 'forum_posts'), {
+          authorUid: currentUser.uid,
           username: authorName,
           authorEmail: currentUser?.email || '',
           photoURL: authorPhoto,
@@ -381,19 +368,7 @@ export default function ForumScreen({ route, navigation }) {
       { text: 'Delete', style: 'destructive', onPress: async () => {
           try {
             await deleteDoc(doc(db, 'forum_posts', item.id));
-            if (userRole === 'admin' || userRole === 'owner') {
-               // Send notification to OP if we can
-               if (item.authorEmail && item.authorEmail.toLowerCase() !== currentUser?.email?.toLowerCase()) {
-                  const q = query(collection(db, 'users'), where('email', '==', item.authorEmail.toLowerCase()));
-                  const querySnapshot = await getDocs(q);
-                  querySnapshot.forEach(async (userDoc) => {
-                     await addDoc(collection(db, 'users', userDoc.id, 'notifications'), {
-                        message: `Your forum post "${item.title}" was deleted by an admin.`,
-                        createdAt: new Date().toISOString()
-                     });
-                  });
-               }
-            }
+
           } catch (err) {
             console.error('Firestore delete error:', err);
             Alert.alert('Delete Failed', err.message);
@@ -426,11 +401,13 @@ export default function ForumScreen({ route, navigation }) {
         reportedUsername: reportingItem.username || '',
         content: reportingType === 'post' ? `${reportingItem.title}: ${reportingItem.preview}` : (reportingItem.text || reportingItem.content || ''),
         reason: trimmedReason,
-        reportedBy: currentUser?.email || 'anonymous',
+        reportedBy: currentUser?.email || '',
+        reporterUid: currentUser.uid,
+        status: 'open',
         createdAt: new Date().toISOString()
       });
       setReportModalVisible(false);
-      Alert.alert('Reported', 'Thank you for keeping our community safe. Admins will review this.');
+      Alert.alert('Reported', 'Thank you for keeping our community safe. Moderators will review this.');
     } catch (err) {
       console.error('Submit report error:', err);
       Alert.alert('Error', err.message);
@@ -444,26 +421,9 @@ export default function ForumScreen({ route, navigation }) {
       { text: 'Cancel', style: 'cancel' },
       { text: 'Delete', style: 'destructive', onPress: async () => {
           try {
-            const isAdminDeleting = (userRole === 'admin' || userRole === 'owner') && (!currentUser?.email || currentUser.email.toLowerCase() !== comment.authorEmail?.toLowerCase());
-            const newText = isAdminDeleting ? '[deleted by admin]' : '[deleted]';
-            
             await updateDoc(doc(db, 'forum_posts', activePost.id, 'comments', comment.id), {
-               text: newText,
-               content: newText,
-               authorEmail: '',
-               username: 'Deleted'
+              text: '[deleted]', deleted: true
             });
-
-            if (isAdminDeleting && comment.authorEmail) {
-               const q = query(collection(db, 'users'), where('email', '==', comment.authorEmail.toLowerCase()));
-               const querySnapshot = await getDocs(q);
-               querySnapshot.forEach(async (userDoc) => {
-                  await addDoc(collection(db, 'users', userDoc.id, 'notifications'), {
-                     message: 'Your reply was deleted by an admin for violating community guidelines.',
-                     createdAt: new Date().toISOString()
-                  });
-               });
-            }
           } catch (err) {
             Alert.alert('Delete Failed', err.message);
           }
@@ -531,11 +491,16 @@ export default function ForumScreen({ route, navigation }) {
       return;
     }
     if (!newCommentText.trim()) return;
+    if (BANNED_WORDS.some(word => newCommentText.toLowerCase().includes(word))) {
+      Alert.alert('Community Guidelines', 'Please keep your response respectful and appropriate.');
+      return;
+    }
     setSubmittingComment(true);
 
     try {
       const commentData = {
         text: newCommentText.trim(),
+        authorUid: currentUser.uid,
         username: authorName,
         authorEmail: currentUser?.email || '',
         photoURL: authorPhoto,
@@ -550,12 +515,6 @@ export default function ForumScreen({ route, navigation }) {
 
       // 1. Add comment to subcollection
       await addDoc(collection(db, 'forum_posts', activePost.id, 'comments'), commentData);
-
-      // 2. Increment comment count on post
-      const postRef = doc(db, 'forum_posts', activePost.id);
-      await updateDoc(postRef, {
-        comments: increment(1)
-      });
 
       setNewCommentText('');
       setReplyingTo(null);
@@ -575,7 +534,7 @@ export default function ForumScreen({ route, navigation }) {
   };
 
   const renderPost = ({ item }) => {
-    const isOwner = currentUser?.email && item.authorEmail && item.authorEmail.toLowerCase() === currentUser.email.toLowerCase();
+    const isOwner = !item.official && currentUser?.email && item.authorEmail && item.authorEmail.toLowerCase() === currentUser.email.toLowerCase();
     const emailLower = currentUser?.email?.toLowerCase();
     const likedBy = Array.isArray(item.likedBy) ? item.likedBy : [];
     const hasLiked = emailLower && likedBy.includes(emailLower);
@@ -605,9 +564,7 @@ export default function ForumScreen({ route, navigation }) {
               <View>
                 <View style={styles.usernameRow}>
                   <Text style={styles.username}>{item.username}</Text>
-                  {(item.username !== 'Deleted' && (userRole === 'admin' || userRole === 'owner' || item.role === 'admin' || item.role === 'owner')) && (
-                    <Text style={{ fontSize: 12 }}>🔵</Text>
-                  )}
+                  {item.official === true && <Text accessibilityLabel="Official Orange Elixirs" style={{ color: '#1685D1' }}>✓</Text>}
                 </View>
                 <Text style={styles.time}>{formatRelativeTime(item.createdAt, item.time)}</Text>
               </View>
@@ -640,7 +597,7 @@ export default function ForumScreen({ route, navigation }) {
             </TouchableOpacity>
 
             <View style={{ flex: 1 }} />
-            {(isOwner || userRole === 'admin' || userRole === 'owner') && (
+            {isOwner && (
               <View style={{ flexDirection: 'row', gap: 16 }}>
                 {isOwner && (
                   <TouchableOpacity onPress={() => handleEditClick(item)}>
@@ -823,6 +780,7 @@ export default function ForumScreen({ route, navigation }) {
                       <View>
                         <View style={styles.usernameRow}>
                           <Text style={styles.username}>{activePost.username}</Text>
+                          {activePost.official === true && <Text style={{ color: '#1685D1' }}>✓</Text>}
                         </View>
                         <Text style={styles.time}>{formatRelativeTime(activePost.createdAt, activePost.time)}</Text>
                       </View>
@@ -864,6 +822,7 @@ export default function ForumScreen({ route, navigation }) {
                         <View style={{ flex: 1 }}>
                           <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
                             <Text style={styles.commentUsername}>{item.username}</Text>
+                            {item.official === true && <Text style={{ color: '#1685D1' }}>✓</Text>}
                             {item.replyToUsername && (
                               <Text style={styles.replyLabel}>
                                 reply to <Text style={{ fontWeight: 'bold' }}>@{item.replyToUsername}</Text>
@@ -899,7 +858,7 @@ export default function ForumScreen({ route, navigation }) {
                                 ♥ {commentLikedBy.length}
                               </Text>
                             </TouchableOpacity>
-                            {item.username !== 'Deleted' && (item.authorEmail?.toLowerCase() === currentUser?.email?.toLowerCase() || userRole === 'admin' || userRole === 'owner') && (
+                            {!item.deleted && !item.official && (item.authorEmail?.toLowerCase() === currentUser?.email?.toLowerCase()) && (
                                <TouchableOpacity onPress={() => handleDeleteComment(item)} style={styles.commentReplyButton}>
                                  <Text style={[styles.commentReplyButtonText, { color: colors.coral }]}>Delete</Text>
                                </TouchableOpacity>

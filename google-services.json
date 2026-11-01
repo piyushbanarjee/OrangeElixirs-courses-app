@@ -1,41 +1,33 @@
 {
   "project_info": {
-    "project_number": "1093060876224",
-    "project_id": "orangeelixers-a27d1",
-    "storage_bucket": "orangeelixers-a27d1.firebasestorage.app"
+    "project_number": "82897477605",
+    "project_id": "orange-elixirs",
+    "storage_bucket": "orange-elixirs.firebasestorage.app"
   },
   "client": [
     {
       "client_info": {
-        "mobilesdk_app_id": "1:1093060876224:android:3dcbdbc14de4800505da25",
+        "mobilesdk_app_id": "1:82897477605:android:00a0366a2ebca210c2190c",
         "android_client_info": {
-          "package_name": "com.orangeelixers.app"
+          "package_name": "com.orangeelixirs.app"
         }
       },
       "oauth_client": [
         {
-          "client_id": "1093060876224-dccpfttp3e982sola2pus584h0ad2h58.apps.googleusercontent.com",
-          "client_type": 1,
-          "android_info": {
-            "package_name": "com.orangeelixers.app",
-            "certificate_hash": "5e8f16062ea3cd2c4a0d547876baa6f38cabf625"
-          }
-        },
-        {
-          "client_id": "1093060876224-fohic435ar0g8te0f4e0mr07cb169gtd.apps.googleusercontent.com",
+          "client_id": "82897477605-c8kk391qiv6tc4b10kk0rnp183afmpbk.apps.googleusercontent.com",
           "client_type": 3
         }
       ],
       "api_key": [
         {
-          "current_key": "AIzaSyD6mazua2Iq68BxLzg9agiGfLU6dLaN3YQ"
+          "current_key": "AIzaSyBqPtTGFOM5VHe5LgYYbNaMu--GmM4JDOc"
         }
       ],
       "services": {
         "appinvite_service": {
           "other_platform_oauth_client": [
             {
-              "client_id": "1093060876224-fohic435ar0g8te0f4e0mr07cb169gtd.apps.googleusercontent.com",
+              "client_id": "82897477605-c8kk391qiv6tc4b10kk0rnp183afmpbk.apps.googleusercontent.com",
               "client_type": 3
             }
           ]

@@ -1,0 +1,203 @@
+import express from 'express';
+import { randomUUID } from 'node:crypto';
+import { AppError, requireValue, text, id, courseInput, moderatorAction, assertRole } from './domain.mjs';
+
+export function createApi({ db, auth, bunny, allowedOrigins = [], logger = console }) {
+  const app = express();
+  app.disable('x-powered-by');
+  app.use((req, res, next) => {
+    res.set('Cache-Control', 'no-store');
+    res.set('X-Content-Type-Options', 'nosniff');
+    const origin = req.get('origin');
+    if (origin) {
+      if (!allowedOrigins.includes(origin)) return res.status(403).json({ error: 'This portal address is not authorized.' });
+      res.set('Access-Control-Allow-Origin', origin); res.vary('Origin');
+      res.set('Access-Control-Allow-Headers', 'Authorization, Content-Type');
+      res.set('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
+    }
+    if (req.method === 'OPTIONS') return res.sendStatus(204);
+    next();
+  });
+  const route = (fn) => (req, res, next) => Promise.resolve(fn(req, res)).catch(next);
+  app.use((req, res, next) => {
+    (async () => {
+      const token = /^Bearer (.+)$/.exec(req.get('authorization') || '')?.[1];
+      requireValue(token, 'Please sign in with Google.', 401);
+      let decoded;
+      try { decoded = await auth.verifyIdToken(token, true); } catch { throw new AppError(401, 'Your session expired. Please sign in again.'); }
+      requireValue(decoded.email_verified === true && decoded.firebase?.sign_in_provider === 'google.com', 'Use a verified Google account.', 403);
+      const staff = (await db.doc(`staff/${decoded.uid}`).get()).data();
+      assertRole(staff);
+      req.actor = { ...staff, uid: decoded.uid, email: decoded.email };
+    })().then(() => next(), next);
+  });
+  app.use(express.json({ limit: '15mb' }));
+
+  const commit = (actor, ownerOnly, action, target, work) => db.runTransaction(async (tx) => {
+    const staff = (await tx.get(db.doc(`staff/${actor.uid}`))).data();
+    assertRole(staff, ownerOnly);
+    const result = await work(tx);
+    tx.create(db.collection('admin_audit').doc(), { actorUid: actor.uid, actorEmail: actor.email, action, target, createdAt: new Date().toISOString() });
+    return result;
+  });
+  const page = async (path, cursor) => {
+    const chronological = ['admin_audit', 'reports', 'forum_posts', 'courses'].includes(path) || path.endsWith('/comments');
+    let query = db.collection(path);
+    if (chronological) query = query.orderBy('createdAt', path.endsWith('/comments') ? 'asc' : 'desc');
+    query = query.orderBy('__name__').limit(51);
+    if (cursor) {
+      const last = await db.doc(`${path}/${id(cursor)}`).get();
+      requireValue(last.exists, 'This page changed. Refresh the list.', 409);
+      query = query.startAfter(last);
+    }
+    const snapshot = await query.get();
+    const docs = snapshot.docs.slice(0, 50);
+    return { items: docs.map(d => ({ ...d.data(), id: d.id })), next: snapshot.size > 50 ? docs.at(-1).id : null };
+  };
+  app.get('/session', route(async (req, res) => res.json({ uid: req.actor.uid, email: req.actor.email, role: req.actor.role,
+    media: { pdf: bunny.configured, video: bunny.videoConfigured } })));
+  app.get('/overview', route(async (req, res) => {
+    const collections = ['users', 'courses', 'reports'];
+    const results = await Promise.all(collections.map(c => db.collection(c).count().get()));
+    res.json(Object.fromEntries(collections.map((c, i) => [c, results[i].data().count])));
+  }));
+  for (const name of ['courses', 'reports', 'users', 'staff', 'admin_audit']) {
+    app.get(`/${name}`, route(async (req, res) => {
+      if (['staff', 'admin_audit'].includes(name)) assertRole(req.actor, true);
+      res.json(await page(name, req.query.cursor));
+    }));
+  }
+  app.post('/courses', route(async (req, res) => {
+    const data = courseInput(req.body);
+    const ref = db.collection('courses').doc();
+    await commit(req.actor, true, 'course.create', ref.id, async tx => {
+      tx.create(ref, { ...data, revision: 1, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() });
+    });
+    res.status(201).json({ id: ref.id });
+  }));
+  app.put('/courses/:id', route(async (req, res) => {
+    const ref = db.doc(`courses/${id(req.params.id)}`);
+    const data = courseInput(req.body);
+    await commit(req.actor, true, 'course.update', ref.id, async tx => {
+      const current = await tx.get(ref);
+      requireValue(current.exists, 'Course not found.', 404);
+      requireValue((current.data().revision || 0) === req.body.expectedRevision, 'This course changed elsewhere. Reload before saving.', 409);
+      tx.update(ref, { ...data, revision: (current.data().revision || 0) + 1, updatedAt: new Date().toISOString() });
+    });
+    res.json({ ok: true });
+  }));
+  // Archive instead of destroying courses or their purchase/progress history.
+  app.delete('/courses/:id', route(async (req, res) => {
+    const ref = db.doc(`courses/${id(req.params.id)}`);
+    await commit(req.actor, true, 'course.archive', ref.id, async tx => {
+      const current = await tx.get(ref); requireValue(current.exists, 'Course not found.', 404);
+      requireValue((current.data().revision || 0) === req.body.expectedRevision, 'This course changed elsewhere. Reload before archiving.', 409);
+      tx.update(ref, { status: 'archived', revision: (current.data().revision || 0) + 1, updatedAt: new Date().toISOString() });
+    });
+    res.json({ ok: true });
+  }));
+  app.post('/staff', route(async (req, res) => {
+    const email = text(req.body.email, 'Google email', 254).toLowerCase();
+    let target;
+    try { target = await auth.getUserByEmail(email); } catch { throw new AppError(404, 'Ask this person to sign into the student app or portal with Google first.'); }
+    requireValue(target.uid !== req.actor.uid, 'You cannot change your own access.');
+    await commit(req.actor, true, 'moderator.grant', target.uid, async tx => {
+      const current = await tx.get(db.doc(`staff/${target.uid}`));
+      requireValue(current.data()?.role !== 'owner', 'Owner access cannot be changed here.', 403);
+      tx.set(db.doc(`staff/${target.uid}`), { role: 'admin', email, displayName: target.displayName || email, active: true, grantedBy: req.actor.uid, updatedAt: new Date().toISOString() });
+    });
+    res.json({ ok: true });
+  }));
+  app.delete('/staff/:id', route(async (req, res) => {
+    const uid = id(req.params.id); requireValue(uid !== req.actor.uid, 'You cannot remove your own access.');
+    await commit(req.actor, true, 'moderator.revoke', uid, async tx => {
+      const ref = db.doc(`staff/${uid}`); const current = await tx.get(ref);
+      requireValue(current.exists && current.data().role !== 'owner', 'Only moderator access can be removed.', 403);
+      tx.update(ref, { active: false, updatedAt: new Date().toISOString() });
+    });
+    res.json({ ok: true });
+  }));
+  app.post('/users/:id/moderate', route(async (req, res) => {
+    const uid = id(req.params.id); const action = moderatorAction(req.body);
+    await commit(req.actor, false, `user.${req.body.action}`, uid, async tx => {
+      const ref = db.doc(`users/${uid}`); const target = await tx.get(ref);
+      const staff = await tx.get(db.doc(`staff/${uid}`));
+      requireValue(target.exists, 'Student not found.', 404);
+      requireValue(!staff.exists || staff.data().active === false, 'Staff accounts cannot be moderated through student controls.', 403);
+      if (req.body.action !== 'warn') tx.update(ref, { blockedUntil: action.blockedUntil, isBlockedIndefinitely: action.isBlockedIndefinitely });
+      tx.create(ref.collection('notifications').doc(), { message: `${req.body.action === 'warn' ? 'Warning' : req.body.action === 'restore' ? 'Forum access restored' : 'Forum access suspended'}: ${action.reason}`,
+        read: false, createdAt: new Date().toISOString(), type: 'moderation' });
+    });
+    res.json({ ok: true });
+  }));
+  app.get('/forum', route(async (req, res) => res.json(await page('forum_posts', req.query.cursor))));
+  app.get('/forum/:id', route(async (req, res) => {
+    const post = await db.doc(`forum_posts/${id(req.params.id)}`).get();
+    requireValue(post.exists, 'This discussion has been deleted.', 404);
+    res.json({ ...post.data(), id: post.id });
+  }));
+  app.get('/forum/:id/comments', route(async (req, res) => res.json(await page(`forum_posts/${id(req.params.id)}/comments`, req.query.cursor))));
+  app.post('/forum', route(async (req, res) => {
+    const ref = db.collection('forum_posts').doc();
+    const title = text(req.body.title, 'Title', 160); const preview = text(req.body.text, 'Post', 6000);
+    await commit(req.actor, false, 'forum.official-post', ref.id, async tx => {
+      tx.create(ref, { title, preview, username: 'Orange Elixirs', photoURL: null, official: true, authorUid: req.actor.uid,
+        authorEmail: req.actor.email.toLowerCase(), likes: 0, likedBy: [], comments: 0, createdAt: new Date().toISOString() });
+    });
+    res.status(201).json({ id: ref.id });
+  }));
+  app.post('/forum/:id/reply', route(async (req, res) => {
+    const postId = id(req.params.id); const body = text(req.body.text, 'Reply', 6000);
+    await commit(req.actor, false, 'forum.official-reply', postId, async tx => {
+      const post = await tx.get(db.doc(`forum_posts/${postId}`)); requireValue(post.exists && !post.data().deleted, 'Discussion is unavailable.', 404);
+      const parentId = req.body.parentId ? id(req.body.parentId) : null;
+      let parent;
+      if (parentId) { parent = await tx.get(db.doc(`forum_posts/${postId}/comments/${parentId}`)); requireValue(parent.exists, 'Parent reply not found.', 404); }
+      tx.create(db.collection(`forum_posts/${postId}/comments`).doc(), { text: body, username: 'Orange Elixirs', official: true,
+        authorUid: req.actor.uid, authorEmail: req.actor.email.toLowerCase(), photoURL: null, likedBy: [], createdAt: new Date().toISOString(),
+        ...(parentId ? { parentId, replyToUsername: parent.data().username } : {}) });
+    });
+    res.json({ ok: true });
+  }));
+  app.post('/content/remove', route(async (req, res) => {
+    const postId = id(req.body.postId); const commentId = req.body.commentId ? id(req.body.commentId) : null;
+    const reason = text(req.body.reason, 'Removal reason', 1500);
+    const path = commentId ? `forum_posts/${postId}/comments/${commentId}` : `forum_posts/${postId}`;
+    await commit(req.actor, false, 'content.remove', path, async tx => {
+      const ref = db.doc(path); const target = await tx.get(ref); requireValue(target.exists, 'Content not found.', 404);
+      tx.update(ref, { deleted: true, ...(commentId ? { text: '[removed by moderator]' } : { title: '[removed by moderator]', preview: '' }), moderatedAt: new Date().toISOString() });
+      const uid = target.data().authorUid;
+      if (uid && uid !== req.actor.uid) tx.create(db.collection(`users/${uid}/notifications`).doc(), { type: 'moderation', read: false,
+        message: `Your ${commentId ? 'reply' : 'post'} was removed: ${reason}`, createdAt: new Date().toISOString() });
+    });
+    res.json({ ok: true });
+  }));
+  app.post('/reports/:id/resolve', route(async (req, res) => {
+    const ref = db.doc(`reports/${id(req.params.id)}`); const note = text(req.body.note, 'Resolution note', 1500);
+    await commit(req.actor, false, 'report.resolve', ref.id, async tx => {
+      const report = await tx.get(ref); requireValue(report.exists, 'Report not found.', 404);
+      tx.update(ref, { status: 'resolved', resolution: note, resolvedBy: req.actor.uid, resolvedAt: new Date().toISOString() });
+    });
+    res.json({ ok: true });
+  }));
+  app.post('/media/video', route(async (req, res) => {
+    assertRole(req.actor, true); const video = await bunny.createVideo(req.body.title);
+    await db.doc(`admin_media/${video.videoId}`).set({ kind: 'video', createdBy: req.actor.uid, createdAt: new Date().toISOString() });
+    res.status(201).json(video);
+  }));
+  app.get('/media/video/:id', route(async (req, res) => {
+    assertRole(req.actor, true);
+    const videoId = id(req.params.id);
+    const media = await db.doc(`admin_media/${videoId}`).get();
+    requireValue(media.exists && media.data().kind === 'video', 'This video is not managed by this workspace.', 404);
+    res.json(await bunny.videoStatus(videoId));
+  }));
+  app.post('/media/pdf', route(async (req, res) => { assertRole(req.actor, true); res.status(201).json(await bunny.uploadPdf(req.body.base64)); }));
+  app.use((req, res) => res.status(404).json({ error: 'This operation does not exist.' }));
+  app.use((error, req, res, next) => {
+    const status = error.status || (error.type === 'entity.too.large' ? 413 : 500);
+    if (status >= 500) logger.error('Admin API error', { requestId: randomUUID(), message: error.message });
+    res.status(status).json({ error: status === 500 ? 'Something went wrong. Please retry.' : error.message });
+  });
+  return app;
+}

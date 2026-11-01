@@ -1,3 +1,7 @@
+Current implementation and agreed scope: see [PROJECT_STATUS.md](PROJECT_STATUS.md).
+The separate administration website is in [admin-portal](admin-portal/README.md).
+The requirements and phase list below are historical client input; the current design uses individual course purchases rather than subscriptions.
+
 This is a Courses App designed for one client
 the following are his requirements
 
@@ -75,7 +79,7 @@ the following are his requirements
 
 PHASES OF PROJECT
 
-Phase 1 — All UI with dummy data -- CURRENT PHASE
+Phase 1 — All UI with dummy data -- HISTORICAL ROADMAP
   ├── Splash Screen ✅
   ├── Sign Up Screen ✅ (UI done, login pending)
   ├── PIN Setup Screen (first time after signup)

@@ -1,0 +1,10 @@
+{
+  "indexes": [
+    { "collectionGroup": "courses", "queryScope": "COLLECTION", "fields": [{ "fieldPath": "createdAt", "order": "DESCENDING" }, { "fieldPath": "__name__", "order": "ASCENDING" }] },
+    { "collectionGroup": "forum_posts", "queryScope": "COLLECTION", "fields": [{ "fieldPath": "createdAt", "order": "DESCENDING" }, { "fieldPath": "__name__", "order": "ASCENDING" }] },
+    { "collectionGroup": "reports", "queryScope": "COLLECTION", "fields": [{ "fieldPath": "createdAt", "order": "DESCENDING" }, { "fieldPath": "__name__", "order": "ASCENDING" }] },
+    { "collectionGroup": "admin_audit", "queryScope": "COLLECTION", "fields": [{ "fieldPath": "createdAt", "order": "DESCENDING" }, { "fieldPath": "__name__", "order": "ASCENDING" }] },
+    { "collectionGroup": "purchases", "queryScope": "COLLECTION", "fields": [{ "fieldPath": "purchasedAt", "order": "DESCENDING" }, { "fieldPath": "__name__", "order": "ASCENDING" }] }
+  ],
+  "fieldOverrides": []
+}

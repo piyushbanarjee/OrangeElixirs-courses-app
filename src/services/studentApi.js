@@ -1,0 +1,25 @@
+import { auth, app } from '../config/firebase';
+
+export async function studentApi(path, body) {
+  const user = auth.currentUser;
+  if (!user) throw new Error('Please sign in with Google again.');
+  const base = process.env.EXPO_PUBLIC_STUDENT_API_URL || `https://asia-south1-${app.options.projectId}.cloudfunctions.net/studentApi`;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 20000);
+  try {
+    const token = await user.getIdToken();
+    const response = await fetch(`${base.replace(/\/$/, '')}${path}`, {
+      method: body === undefined ? 'GET' : 'POST',
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      ...(body !== undefined ? { body: JSON.stringify(body) } : {}), signal: controller.signal,
+    });
+    if (!response.headers.get('content-type')?.includes('application/json')) throw new Error('The learning service is not connected yet. Please try again later.');
+    const data = await response.json();
+    if (!response.ok) { const error = new Error(data.error || 'Could not complete this request.'); error.status = response.status; throw error; }
+    if (auth.currentUser?.uid !== user.uid) throw new Error('Your account changed. Please open this page again.');
+    return data;
+  } catch (error) {
+    if (error.name === 'AbortError') throw new Error('The request took too long. Please check your connection and retry.');
+    throw error;
+  } finally { clearTimeout(timer); }
+}

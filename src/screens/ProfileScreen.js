@@ -1,4 +1,4 @@
-import React, { useState, useCallback } from 'react';
+import React from 'react';
 import {
   View,
   Text,
@@ -8,72 +8,15 @@ import {
   Alert,
   Image,
 } from 'react-native';
-import { useFocusEffect } from '@react-navigation/native';
-import AsyncStorage from '@react-native-async-storage/async-storage';
-import { auth, db } from '../config/firebase';
+import { auth } from '../config/firebase';
 import { signOut } from 'firebase/auth';
-import { doc, getDoc, setDoc } from 'firebase/firestore';
 import { GoogleSignin } from '@react-native-google-signin/google-signin';
 import { colors } from '../theme/colors';
+import { configureGoogleSignIn } from '../config/google';
+import { lockSession } from '../security/session';
 
 export default function ProfileScreen({ navigation }) {
   const currentUser = auth.currentUser;
-  const [userRole, setUserRole] = useState('user'); // 'user', 'admin', 'owner'
-
-  useFocusEffect(
-    useCallback(() => {
-      let isActive = true;
-      const getStatus = async () => {
-        try {
-          if (!currentUser) return;
-
-          // Check role from users collection
-          const userDoc = await getDoc(doc(db, 'users', currentUser.uid));
-          if (userDoc.exists()) {
-            const data = userDoc.data();
-            if (isActive) {
-              if (data.role) {
-                setUserRole(data.role);
-              } else if (data.isAdmin) {
-                setUserRole('admin'); // Fallback for old databases
-              } else {
-                setUserRole('user');
-              }
-            }
-          } else {
-             if (isActive) setUserRole('user');
-          }
-        } catch (error) {
-          console.log('Profile status read error (graceful fallback):', error.message);
-          if (isActive) {
-            setUserRole('user');
-          }
-        }
-      };
-      getStatus();
-      return () => {
-        isActive = false;
-      };
-    }, [currentUser])
-  );
-
-  const toggleAdminMode = async () => {
-    // Hidden feature: if you long press your avatar and you are just a user, we upgrade you to admin for testing.
-    // In a real app this would be removed. But for now we just change 'user' <-> 'admin'. 'owner' can't be toggled here.
-    if (!currentUser || userRole === 'owner') return; 
-    try {
-      const newRole = userRole === 'admin' ? 'user' : 'admin';
-      await setDoc(doc(db, 'users', currentUser.uid), {
-        role: newRole,
-        isAdmin: newRole === 'admin' // for backwards compatibility
-      }, { merge: true });
-      setUserRole(newRole);
-      Alert.alert('Developer Mode', `Admin features are now ${newRole === 'admin' ? 'ENABLED' : 'DISABLED'} on the cloud.`);
-    } catch (err) {
-      console.error('Error toggling admin mode:', err);
-      Alert.alert('Admin Change Failed', err.message);
-    }
-  };
 
   const user = {
     name: currentUser?.displayName || 'Active Student',
@@ -91,12 +34,10 @@ export default function ProfileScreen({ navigation }) {
           text: 'Logout',
           style: 'destructive',
           onPress: async () => {
+            lockSession();
             try {
-              // Configure Google Sign-In first to avoid "apiClient is null" crash
-              GoogleSignin.configure({
-                webClientId: '587786481180-2aig3h9eet68s188e7t9pl30r18t2sqa.apps.googleusercontent.com',
-              });
               try {
+                configureGoogleSignIn();
                 await GoogleSignin.signOut();
               } catch (gsError) {
                 console.log('Google SignOut error:', gsError);
@@ -114,13 +55,9 @@ export default function ProfileScreen({ navigation }) {
   };
 
   const settings = [
-    { label: 'Change PIN', icon: '🔑', onPress: () => navigation.navigate('PinSetup') },
-    { label: 'Notifications', icon: '🔔', onPress: () => {} },
-    { 
-      label: userRole === 'owner' ? 'Owner Portal' : 'Admin Portal', 
-      icon: '⚙️', 
-      onPress: () => navigation.navigate('AdminDashboard') 
-    },
+    { label: 'Change PIN', icon: '🔑', onPress: () => navigation.navigate('PinLogin', { changePin: true }) },
+    { label: 'Notifications', icon: '🔔', onPress: () => navigation.navigate('Notifications') },
+    { label: 'My purchases', icon: '🧾', onPress: () => navigation.navigate('PurchaseHistory') },
   ];
 
   return (
@@ -128,7 +65,7 @@ export default function ProfileScreen({ navigation }) {
 
       {/* Avatar */}
       <View style={styles.avatarContainer}>
-        <TouchableOpacity activeOpacity={0.9} onLongPress={toggleAdminMode}>
+        <TouchableOpacity activeOpacity={0.9}>
           {user.photoURL ? (
             <Image source={{ uri: user.photoURL }} style={styles.avatarImage} />
           ) : (

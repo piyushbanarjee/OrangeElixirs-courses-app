@@ -8,7 +8,16 @@
       "distribution": "internal"
     },
     "preview": {
-      "distribution": "internal"
+      "distribution": "internal",
+      "env": {
+        "EXPO_PUBLIC_FIREBASE_MESSAGING_SENDER_ID": "82897477605",
+        "EXPO_PUBLIC_FIREBASE_API_KEY": "AIzaSyCyYGt2wpy6Bk-Kf1Up2_ojHhIWvXxPFRE",
+        "EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID": "82897477605-c8kk391qiv6tc4b10kk0rnp183afmpbk.apps.googleusercontent.com",
+        "EXPO_PUBLIC_FIREBASE_PROJECT_ID": "orange-elixirs",
+        "EXPO_PUBLIC_FIREBASE_AUTH_DOMAIN": "orange-elixirs.firebaseapp.com",
+        "EXPO_PUBLIC_FIREBASE_STORAGE_BUCKET": "orange-elixirs.firebasestorage.app",
+        "EXPO_PUBLIC_FIREBASE_APP_ID": "1:82897477605:web:4008c713ca61ad5fc2190c"
+      }
     },
     "production": {}
   },

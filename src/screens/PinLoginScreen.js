@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   View,
   Text,
@@ -7,12 +7,29 @@ import {
   Alert,
 } from 'react-native';
 import * as LocalAuthentication from 'expo-local-authentication';
-import AsyncStorage from '@react-native-async-storage/async-storage';
+import { auth } from '../config/firebase';
+import { pinStore } from '../security/pin';
+import { authorizePinChange, unlockSession } from '../security/session';
 import { colors } from '../theme/colors';
+import { signOut } from 'firebase/auth';
+import { GoogleSignin } from '@react-native-google-signin/google-signin';
+import { configureGoogleSignIn } from '../config/google';
+import { lockSession } from '../security/session';
 
-export default function PinLoginScreen({ navigation }) {
+export default function PinLoginScreen({ navigation, route }) {
   const [pin, setPin] = useState('');
   const [error, setError] = useState('');
+  const verifying = useRef(false);
+
+  const completeUnlock = (uid) => {
+    unlockSession(uid);
+    if (route.params?.changePin) {
+      authorizePinChange(uid);
+      navigation.replace('PinSetup');
+    } else {
+      navigation.reset({ index: 0, routes: [{ name: 'Main' }] });
+    }
+  };
 
   useEffect(() => {
     // Automatically trigger biometric lock screen on launch if supported
@@ -21,6 +38,9 @@ export default function PinLoginScreen({ navigation }) {
 
   const triggerBiometricAuth = async () => {
     try {
+      const uid = auth.currentUser?.uid;
+      if (!uid) { navigation.replace('SignUp'); return; }
+      if (!await pinStore.hasPin(uid)) { navigation.replace('PinSetup'); return; }
       // 1. Check if hardware supports biometrics
       const hasHardware = await LocalAuthentication.hasHardwareAsync();
       if (!hasHardware) return;
@@ -31,13 +51,13 @@ export default function PinLoginScreen({ navigation }) {
 
       // 3. Trigger authentic prompt
       const result = await LocalAuthentication.authenticateAsync({
-        promptMessage: 'Sign in to Orange Elixers',
+        promptMessage: 'Sign in to Orange Elixirs',
         fallbackLabel: 'Use PIN Passcode',
         disableDeviceFallback: true, // We want to use our custom PIN keypad as fallback
       });
 
       if (result.success) {
-        navigation.replace('Main');
+        completeUnlock(uid);
       }
     } catch (err) {
       console.log('Biometric error during launch:', err);
@@ -46,6 +66,9 @@ export default function PinLoginScreen({ navigation }) {
 
   const handleManualBiometricPress = async () => {
     try {
+      const uid = auth.currentUser?.uid;
+      if (!uid) { navigation.replace('SignUp'); return; }
+      if (!await pinStore.hasPin(uid)) { navigation.replace('PinSetup'); return; }
       const hasHardware = await LocalAuthentication.hasHardwareAsync();
       if (!hasHardware) {
         Alert.alert(
@@ -65,13 +88,13 @@ export default function PinLoginScreen({ navigation }) {
       }
 
       const result = await LocalAuthentication.authenticateAsync({
-        promptMessage: 'Unlock Orange Elixers',
+        promptMessage: 'Unlock Orange Elixirs',
         fallbackLabel: 'Use PIN Passcode',
         disableDeviceFallback: true,
       });
 
       if (result.success) {
-        navigation.replace('Main');
+        completeUnlock(uid);
       } else {
         setError('Biometric verification cancelled.');
       }
@@ -82,40 +105,49 @@ export default function PinLoginScreen({ navigation }) {
   };
 
   const handleNumberPress = (num) => {
-    if (pin.length < 4) {
+    if (!verifying.current && pin.length < 4) {
       setPin(prev => prev + num);
       setError('');
     }
   };
 
   const handleDelete = () => {
+    if (verifying.current) return;
     setPin(prev => prev.slice(0, -1));
     setError('');
   };
 
   // Automatically check PIN when 4 digits entered
   useEffect(() => {
+    let active = true;
     if (pin.length === 4) {
       const verifyPin = async () => {
+        verifying.current = true;
         try {
-          const savedPin = await AsyncStorage.getItem('user_pin');
-          // If no PIN has been set up yet, fallback to default '1234' for developer convenience
-          const expectedPin = savedPin || '1234';
-
-          if (pin === expectedPin) {
-            setTimeout(() => {
-              navigation.replace('Main');
-            }, 200);
+          const uid = auth.currentUser?.uid;
+          if (!uid) { navigation.replace('SignUp'); return; }
+          const result = await pinStore.verifyPin(uid, pin);
+          if (!active) return;
+          if (result.missing) {
+            navigation.replace('PinSetup');
+          } else if (result.success) {
+            completeUnlock(uid);
           } else {
-            setError('Incorrect PIN. Please try again.');
+            setError(result.retryAfterSeconds
+              ? `Too many attempts. Try again in ${result.retryAfterSeconds} seconds.`
+              : 'Incorrect PIN. Please try again.');
             setPin('');
           }
         } catch (err) {
           console.error('PIN read error:', err);
+          if (active) { setError('Could not verify your PIN. Please try again.'); setPin(''); }
+        } finally {
+          verifying.current = false;
         }
       };
       verifyPin();
     }
+    return () => { active = false; };
   }, [pin]);
 
   const dots = [0, 1, 2, 3];
@@ -128,7 +160,7 @@ export default function PinLoginScreen({ navigation }) {
 
   return (
     <View style={styles.container}>
-      <Text style={styles.title}>Orange Elixers</Text>
+      <Text style={styles.title}>Orange Elixirs</Text>
       <View style={styles.underline} />
       <Text style={styles.subtitle}>Enter your PIN to continue</Text>
 
@@ -186,6 +218,16 @@ export default function PinLoginScreen({ navigation }) {
         <Text style={styles.fingerprintText}>USE FINGERPRINT</Text>
       </TouchableOpacity>
 
+      <TouchableOpacity onPress={async () => {
+        lockSession();
+        try {
+          try { configureGoogleSignIn(); await GoogleSignin.signOut(); } catch (_) {}
+          await signOut(auth);
+          navigation.reset({ index: 0, routes: [{ name: 'SignUp' }] });
+        } catch (_) { setError('Could not sign out. Please try again.'); }
+      }} style={{ marginTop: 18 }}>
+        <Text style={{ color: colors.textMuted, fontSize: 12 }}>Forgot PIN? Sign in with Google again</Text>
+      </TouchableOpacity>
       <View style={styles.glow} pointerEvents="none" />
     </View>
   );

@@ -1,8 +1,8 @@
 {
   "expo": {
-    "name": "OrangeElixers",
+    "name": "Orange Elixirs",
     "slug": "OrangeElixers",
-    "scheme": "orangeelixers",
+    "scheme": "orangeelixirs",
     "version": "1.0.0",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
@@ -22,7 +22,7 @@
         "backgroundColor": "#ffffff"
       },
       "edgeToEdgeEnabled": true,
-      "package": "com.orangeelixers.app",
+      "package": "com.orangeelixirs.app",
       "googleServicesFile": "./google-services.json"
     },
     "web": {

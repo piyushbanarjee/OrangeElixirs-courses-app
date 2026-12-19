@@ -2,7 +2,7 @@ import { auth, app } from '../config/firebase';
 
 export async function studentApi(path, body) {
   const user = auth.currentUser;
-  if (!user) throw new Error('Please sign in with Google again.');
+  if (!user) throw new Error('Please sign in again.');
   const base = process.env.EXPO_PUBLIC_STUDENT_API_URL || `https://asia-south1-${app.options.projectId}.cloudfunctions.net/studentApi`;
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 20000);
@@ -13,7 +13,11 @@ export async function studentApi(path, body) {
       headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
       ...(body !== undefined ? { body: JSON.stringify(body) } : {}), signal: controller.signal,
     });
-    if (!response.headers.get('content-type')?.includes('application/json')) throw new Error('The learning service is not connected yet. Please try again later.');
+    if (!response.headers.get('content-type')?.includes('application/json')) {
+      const error = new Error('The learning service is not connected yet. Please try again later.');
+      error.status = response.status;
+      throw error;
+    }
     const data = await response.json();
     if (!response.ok) { const error = new Error(data.error || 'Could not complete this request.'); error.status = response.status; throw error; }
     if (auth.currentUser?.uid !== user.uid) throw new Error('Your account changed. Please open this page again.');

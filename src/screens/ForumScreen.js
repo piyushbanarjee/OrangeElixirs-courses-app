@@ -14,13 +14,15 @@ import {
   Keyboard,
 } from 'react-native';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
+import { Ionicons } from '@expo/vector-icons';
 import { 
   collection, 
   addDoc, 
   query, 
   orderBy, 
   doc, 
-  updateDoc, 
+  updateDoc,
+  setDoc,
   deleteDoc, 
   increment,
   onSnapshot,
@@ -30,6 +32,8 @@ import {
 import { onAuthStateChanged } from 'firebase/auth';
 import { auth, db } from '../config/firebase';
 import { colors } from '../theme/colors';
+import { studioStyles, studio } from '../components/StudioScreen';
+const forumColors = colors;
 
 const formatRelativeTime = (createdAt, fallback) => {
   if (!createdAt) return fallback || 'Just now';
@@ -62,7 +66,7 @@ const formatRelativeTime = (createdAt, fallback) => {
 };
 
 // Inappropriate or toxic words filter list
-const BANNED_WORDS = ['bitch', 'fuck', 'sex','pimp', 'whore', 'bdsm','porn','pornography','piss','ass','shit', 'rape', 'chutiya','chod','chud','gaand','bhosdi','kutta','randi'];
+import { BANNED_WORDS } from '../domain/forumModeration';
 
 export default function ForumScreen({ route, navigation }) {
   const [posts, setPosts] = useState([]);
@@ -143,7 +147,28 @@ export default function ForumScreen({ route, navigation }) {
   // Real-time synchronization for active post details in modal
   const activePost = posts.find(p => p.id === selectedPost?.id) || selectedPost;
 
-  const filteredPosts = posts.filter(post =>
+  const [blocked, setBlocked] = useState(new Set());
+  useEffect(() => {
+    setBlocked(new Set());
+    if (!currentUser?.uid) return;
+    return onSnapshot(collection(db, 'users', currentUser.uid, 'blocked_users'), snapshot =>
+      setBlocked(new Set(snapshot.docs.map(entry => entry.id))));
+  }, [currentUser?.uid]);
+
+  const blockAuthor = item => {
+    if (!currentUser || !item.authorUid || item.authorUid === currentUser.uid || item.official) return;
+    Alert.alert('Block this user?', 'Their posts and replies will be hidden from your forum.', [
+      { text: 'Cancel', style: 'cancel' },
+      { text: 'Block', onPress: async () => {
+        try {
+          await setDoc(doc(db, 'users', currentUser.uid, 'blocked_users', item.authorUid), { blocked: true });
+        } catch {
+          Alert.alert('Could not block this user', 'Please try again.');
+        }
+      } },
+    ]);
+  };
+  const filteredPosts = posts.filter(post => !blocked.has(post.authorUid) &&
     (post.title || '').toLowerCase().includes(search.toLowerCase()) ||
     (post.username || '').toLowerCase().includes(search.toLowerCase())
   );
@@ -279,7 +304,7 @@ export default function ForumScreen({ route, navigation }) {
     const flattened = [];
     const flatten = (nodes, depth = 0) => {
       nodes.forEach(node => {
-        flattened.push({ ...node, depth });
+        if (!blocked.has(node.authorUid)) flattened.push({ ...node, depth });
         if (node.children && node.children.length > 0) {
           flatten(node.children, depth + 1);
         }
@@ -539,16 +564,23 @@ export default function ForumScreen({ route, navigation }) {
     const likedBy = Array.isArray(item.likedBy) ? item.likedBy : [];
     const hasLiked = emailLower && likedBy.includes(emailLower);
 
+    const openThread = () => { setSelectedPost(item); setCommentModalVisible(true); };
+    const postOptions = () => {
+      const actions = [];
+      if (item.authorUid && item.authorUid !== currentUser?.uid && !item.official) {
+        actions.push({ text: 'Block user', onPress: () => blockAuthor(item) });
+      }
+      actions.push({ text: 'Report', onPress: () => handleReport('post', item) });
+      if (isOwner) {
+        actions.push({ text: 'Edit', onPress: () => handleEditClick(item) });
+        actions.push({ text: 'Delete', style: 'destructive', onPress: () => handleDeleteClick(item) });
+      }
+      actions.push({ text: 'Cancel', style: 'cancel' });
+      Alert.alert('Post Options', undefined, actions);
+    };
+
     return (
-      <TouchableOpacity 
-        style={styles.card} 
-        activeOpacity={0.95}
-        onPress={() => {
-          setSelectedPost(item);
-          setCommentModalVisible(true);
-        }}
-      >
-        <View style={styles.cardAccent} />
+      <View style={styles.card}>
         <View style={styles.cardContent}>
           <View style={styles.cardHeader}>
             <View style={styles.userInfo}>
@@ -569,65 +601,50 @@ export default function ForumScreen({ route, navigation }) {
                 <Text style={styles.time}>{formatRelativeTime(item.createdAt, item.time)}</Text>
               </View>
             </View>
+            <TouchableOpacity hitSlop={8} accessibilityRole="button" accessibilityLabel="Post options"
+              onPress={event => { event?.stopPropagation?.(); postOptions(); }}>
+              <Ionicons name="ellipsis-horizontal" size={21} color={colors.textMuted}/>
+            </TouchableOpacity>
           </View>
-          <Text style={styles.postTitle}>{item.title}</Text>
-          <Text style={styles.postPreview}>{item.preview}</Text>
+          <TouchableOpacity activeOpacity={0.7} accessibilityRole="button" onPress={openThread}>
+            <Text accessibilityRole="header" style={styles.postTitle}>{item.title}</Text>
+            <Text numberOfLines={2} style={styles.postPreview}>{item.preview}</Text>
+          </TouchableOpacity>
           <View style={styles.postFooter}>
+            <TouchableOpacity style={styles.actionButton} onPress={openThread} accessibilityRole="button">
+              <Ionicons name="chatbubble-outline" size={16} color={colors.textMuted}/>
+              <Text style={styles.footerItem}>{item.comments || 0}</Text>
+            </TouchableOpacity>
             <TouchableOpacity 
               style={[styles.actionButton, hasLiked && { backgroundColor: '#FFE6E6' }]} 
               onPress={() => handleLikePost(item)}
+              accessibilityRole="button"
+              accessibilityState={{ selected: Boolean(hasLiked) }}
             >
-              <Text style={[styles.footerItem, hasLiked && { color: colors.coral, fontWeight: 'bold' }]}>
-                ♥ {item.likes || 0}
-              </Text>
+              <Ionicons name={hasLiked ? 'heart' : 'heart-outline'} size={16} color={hasLiked ? colors.coral : colors.textMuted}/>
+              <Text style={[styles.footerItem, hasLiked && { color: colors.coral, fontWeight: 'bold' }]}>{item.likes || 0}</Text>
             </TouchableOpacity>
-
-            <TouchableOpacity 
-              style={styles.actionButton} 
-              onPress={() => {
-                setSelectedPost(item);
-                setCommentModalVisible(true);
-              }}
-            >
-              <Text style={styles.footerItem}>💬 {item.comments || 0}</Text>
-            </TouchableOpacity>
-
-            <TouchableOpacity style={styles.actionButton} onPress={() => handleReport('post', item)}>
-               <Text style={styles.footerItem}>🚩</Text>
-            </TouchableOpacity>
-
-            <View style={{ flex: 1 }} />
-            {isOwner && (
-              <View style={{ flexDirection: 'row', gap: 16 }}>
-                {isOwner && (
-                  <TouchableOpacity onPress={() => handleEditClick(item)}>
-                    <Text style={{ color: colors.primary, fontSize: 13, fontWeight: '600' }}>Edit</Text>
-                  </TouchableOpacity>
-                )}
-                <TouchableOpacity onPress={() => handleDeleteClick(item)}>
-                  <Text style={{ color: colors.coral, fontSize: 13, fontWeight: '600' }}>Delete</Text>
-                </TouchableOpacity>
-              </View>
-            )}
           </View>
         </View>
-      </TouchableOpacity>
+      </View>
     );
   };
 
   return (
-    <SafeAreaView style={styles.container}>
+    <SafeAreaView style={styles.container} edges={['top', 'left', 'right']}>
       {/* Header */}
       <View style={styles.header}>
-        <Text style={styles.headerTitle}>Educational Forum</Text>
+        <Text accessibilityRole="header" style={studioStyles.heading}>Community forum</Text>
       </View>
 
       {/* Search */}
       <View style={styles.searchContainer}>
-        <Text style={styles.searchIcon}>🔍</Text>
+        <Ionicons name="search" size={18} color={colors.textMuted}/>
         <TextInput
           style={styles.searchInput}
-          placeholder="Search discussions or members..."
+          accessibilityLabel="Search discussions or members"
+          returnKeyType="search"
+          placeholder="Search discussions or members"
           placeholderTextColor={colors.textMuted}
           value={search}
           onChangeText={setSearch}
@@ -656,16 +673,16 @@ export default function ForumScreen({ route, navigation }) {
       )}
 
       <TouchableOpacity 
-        style={styles.fab} 
+        style={[styles.fab, { width: 'auto', height: 'auto', minHeight: 48, paddingHorizontal: 18, paddingVertical: 12, borderRadius: 12 }]}
+        accessibilityRole="button"
         onPress={() => {
-          setEditingPostId(null);
-          setNewTitle('');
-          setNewContent('');
-          setModalVisible(true);
+          if (isBlocked) Alert.alert('Forum access is restricted', 'You can browse discussions while posting is restricted.');
+          else navigation.navigate('ForumComposer');
         }}
         activeOpacity={0.8}
       >
-        <Text style={styles.fabText}>+</Text>
+        <Ionicons name="add" size={21} color={colors.bgCard}/>
+        <Text style={{ color: colors.bgCard, fontWeight: '700', fontSize: 15 }}>New post</Text>
       </TouchableOpacity>
 
       <Modal
@@ -751,6 +768,7 @@ export default function ForumScreen({ route, navigation }) {
       >
         <View style={[styles.commentModalOverlay, { paddingBottom: keyboardHeight }]}>
           <View style={styles.commentModalContent}>
+            <View style={styles.dragHandle}/>
             {/* Header */}
             <View style={styles.modalHeader}>
               <Text style={styles.modalTitle}>Discussion Thread</Text>
@@ -804,9 +822,9 @@ export default function ForumScreen({ route, navigation }) {
                       styles.commentCard, 
                       hasDepth && { 
                         marginLeft: Math.min(item.depth * 18, 54),
-                        borderLeftWidth: 1.5,
-                        borderLeftColor: '#E0E0E0',
-                        paddingLeft: 10 
+                        borderLeftWidth: 2,
+                        borderLeftColor: colors.borderSubtle,
+                        paddingLeft: 12
                       }
                     ]}>
                       <View style={styles.commentUserInfo}>
@@ -863,7 +881,8 @@ export default function ForumScreen({ route, navigation }) {
                                  <Text style={[styles.commentReplyButtonText, { color: colors.coral }]}>Delete</Text>
                                </TouchableOpacity>
                             )}
-                            <TouchableOpacity onPress={() => handleReport('reply', item)} style={styles.commentReplyButton}>
+                            {item.authorUid && item.authorUid !== currentUser?.uid && !item.official && <TouchableOpacity style={styles.actionButton} onPress={() => blockAuthor(item)}><Text>Block user</Text></TouchableOpacity>}
+            <TouchableOpacity onPress={() => handleReport('reply', item)} style={styles.commentReplyButton}>
                                 <Text style={[styles.commentReplyButtonText, { color: '#888' }]}>🚩</Text>
                             </TouchableOpacity>
                           </View>
@@ -981,34 +1000,29 @@ export default function ForumScreen({ route, navigation }) {
 const styles = StyleSheet.create({
   container: {
     flex: 1,
-    backgroundColor: colors.background,
+    backgroundColor: colors.bgPrimary,
   },
   header: {
     paddingHorizontal: 20,
     paddingVertical: 16,
   },
-  headerTitle: {
-    fontSize: 28,
-    fontWeight: 'bold',
-    color: colors.textDark,
-  },
   searchContainer: {
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: colors.white,
+    backgroundColor: colors.bgCard,
     marginHorizontal: 20,
     marginBottom: 16,
-    borderRadius: 12,
-    paddingHorizontal: 12,
-    paddingVertical: 10,
-  },
-  searchIcon: {
-    fontSize: 16,
-    marginRight: 8,
+    borderRadius: 14,
+    height: 46,
+    paddingHorizontal: 14,
+    borderWidth: 1,
+    borderColor: colors.borderSubtle,
   },
   searchInput: {
     flex: 1,
-    fontSize: 14,
+    minHeight: 44,
+    paddingVertical: 10,
+    fontSize: 16,
     color: colors.textDark,
   },
   list: {
@@ -1016,20 +1030,14 @@ const styles = StyleSheet.create({
     paddingBottom: 100,
   },
   card: {
-    flexDirection: 'row',
-    backgroundColor: colors.white,
-    borderRadius: 16,
+    backgroundColor: colors.bgCard,
+    borderRadius: 18,
     marginBottom: 16,
     overflow: 'hidden',
-    shadowColor: colors.cardShadow,
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.1,
-    shadowRadius: 6,
-    elevation: 2,
-  },
-  cardAccent: {
-    width: 4,
-    backgroundColor: colors.primary,
+    borderWidth: 1,
+    borderColor: colors.borderSubtle,
+    shadowColor: colors.shadowColor, shadowOpacity: colors.shadowOpacity,
+    shadowRadius: colors.shadowRadius, shadowOffset: colors.shadowOffset, elevation: colors.elevation,
   },
   cardContent: {
     flex: 1,
@@ -1066,8 +1074,8 @@ const styles = StyleSheet.create({
   },
   username: {
     fontSize: 14,
-    fontWeight: 'bold',
-    color: colors.textDark,
+    fontWeight: '700',
+    color: colors.textPrimary,
   },
   usernameRow: {
     flexDirection: 'row',
@@ -1085,21 +1093,24 @@ const styles = StyleSheet.create({
     marginBottom: 6,
   },
   postPreview: {
-    fontSize: 13,
-    color: colors.textMuted,
-    lineHeight: 18,
+    fontSize: 14,
+    color: colors.textSecondary,
+    lineHeight: 20,
     marginBottom: 12,
   },
   postFooter: {
     flexDirection: 'row',
-    gap: 16,
+    flexWrap: 'wrap',
+    gap: 10,
     alignItems: 'center',
+    borderTopWidth: 1, borderTopColor: colors.borderSubtle, paddingTop: 10, marginTop: 4,
   },
   actionButton: {
     paddingVertical: 4,
     paddingHorizontal: 8,
     borderRadius: 8,
-    backgroundColor: '#F8F8F8',
+    backgroundColor: colors.bgTinted,
+    flexDirection: 'row', alignItems: 'center', gap: 6,
   },
   footerItem: {
     fontSize: 13,
@@ -1107,17 +1118,19 @@ const styles = StyleSheet.create({
   },
   fab: {
     position: 'absolute',
-    bottom: 30,
+    bottom: 16,
     right: 24,
     width: 56,
     height: 56,
-    borderRadius: 28,
-    backgroundColor: colors.primary,
+    borderRadius: 999,
+    height: 48,
+    backgroundColor: colors.brandPrimary,
+    flexDirection: 'row', gap: 6,
     alignItems: 'center',
     justifyContent: 'center',
-    shadowColor: colors.primary,
+    shadowColor: colors.shadowColor,
     shadowOffset: { width: 0, height: 4 },
-    shadowOpacity: 0.3,
+    shadowOpacity: 0.12,
     shadowRadius: 8,
     elevation: 6,
   },
@@ -1139,6 +1152,7 @@ const styles = StyleSheet.create({
     padding: 24,
     paddingBottom: Platform.OS === 'ios' ? 44 : 24,
   },
+  dragHandle: { width: 36, height: 4, borderRadius: 2, backgroundColor: '#D6CCC2', alignSelf: 'center', marginTop: 10, marginBottom: 6 },
   modalHeader: {
     flexDirection: 'row',
     justifyContent: 'space-between',

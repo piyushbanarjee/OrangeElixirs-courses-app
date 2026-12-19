@@ -16,10 +16,17 @@
         "EXPO_PUBLIC_FIREBASE_PROJECT_ID": "orange-elixirs",
         "EXPO_PUBLIC_FIREBASE_AUTH_DOMAIN": "orange-elixirs.firebaseapp.com",
         "EXPO_PUBLIC_FIREBASE_STORAGE_BUCKET": "orange-elixirs.firebasestorage.app",
-        "EXPO_PUBLIC_FIREBASE_APP_ID": "1:82897477605:web:4008c713ca61ad5fc2190c"
+        "EXPO_PUBLIC_FIREBASE_APP_ID": "1:82897477605:web:4008c713ca61ad5fc2190c",
+        "EXPO_PUBLIC_GOOGLE_IOS_CLIENT_ID": "82897477605-v1s2p7udjhn1lqfnrf9nugd8bgik3pfn.apps.googleusercontent.com"
       }
     },
-    "production": {}
+    "production": {},
+    "ios-simulator": {
+      "extends": "preview",
+      "ios": {
+        "simulator": true
+      }
+    }
   },
   "submit": {
     "production": {}

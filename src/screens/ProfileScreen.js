@@ -1,191 +1,80 @@
 import React from 'react';
-import {
-  View,
-  Text,
-  StyleSheet,
-  TouchableOpacity,
-  SafeAreaView,
-  Alert,
-  Image,
-} from 'react-native';
+import { Image, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import { Ionicons } from '@expo/vector-icons';
 import { auth } from '../config/firebase';
-import { signOut } from 'firebase/auth';
-import { GoogleSignin } from '@react-native-google-signin/google-signin';
+import { StudioScreen, studioStyles } from '../components/StudioScreen';
 import { colors } from '../theme/colors';
-import { configureGoogleSignIn } from '../config/google';
-import { lockSession } from '../security/session';
+import { useCourse } from '../hooks/useCourse';
+import { remainingAccess } from '../domain/learning.mjs';
 
 export default function ProfileScreen({ navigation }) {
-  const currentUser = auth.currentUser;
-
-  const user = {
-    name: currentUser?.displayName || 'Active Student',
-    email: currentUser?.email || 'student@orangeelixers.com',
-    photoURL: currentUser?.photoURL || null,
-  };
-
-  const handleLogout = () => {
-    Alert.alert(
-      'Logout',
-      'Are you sure you want to logout?',
-      [
-        { text: 'Cancel', style: 'cancel' },
-        {
-          text: 'Logout',
-          style: 'destructive',
-          onPress: async () => {
-            lockSession();
-            try {
-              try {
-                configureGoogleSignIn();
-                await GoogleSignin.signOut();
-              } catch (gsError) {
-                console.log('Google SignOut error:', gsError);
-              }
-              await signOut(auth);
-              navigation.replace('SignUp');
-            } catch (error) {
-              console.error('Logout error:', error);
-              navigation.replace('SignUp');
-            }
-          },
-        },
-      ]
-    );
-  };
-
-  const settings = [
-    { label: 'Change PIN', icon: '🔑', onPress: () => navigation.navigate('PinLogin', { changePin: true }) },
-    { label: 'Notifications', icon: '🔔', onPress: () => navigation.navigate('Notifications') },
-    { label: 'My purchases', icon: '🧾', onPress: () => navigation.navigate('PurchaseHistory') },
-  ];
-
-  return (
-    <SafeAreaView style={styles.container}>
-
-      {/* Avatar */}
-      <View style={styles.avatarContainer}>
-        <TouchableOpacity activeOpacity={0.9}>
-          {user.photoURL ? (
-            <Image source={{ uri: user.photoURL }} style={styles.avatarImage} />
-          ) : (
-            <View style={styles.avatar}>
-              <Text style={styles.avatarText}>
-                {user.name[0]?.toUpperCase()}
-              </Text>
-            </View>
-          )}
-        </TouchableOpacity>
-        <Text style={styles.name}>{user.name}</Text>
+  const user = auth.currentUser;
+  const { course, clockOffset } = useCourse('orange-elixirs-course');
+  const access = remainingAccess(course?.access, Date.now() + clockOffset);
+  return <StudioScreen tab>
+    <Text accessibilityRole="header" style={studioStyles.heading}>Profile</Text>
+    <View style={styles.userCard}>
+      {user?.photoURL
+        ? <Image source={{ uri: user.photoURL }} style={styles.avatar} accessible={false}/>
+        : <View style={styles.avatarPlaceholder}><Text style={styles.avatarInitial}>{(user?.displayName || 'S')[0].toUpperCase()}</Text></View>}
+      <View style={styles.userDetails}>
+        <Text numberOfLines={2} style={styles.name}>{user?.displayName || 'Student'}</Text>
+        <Text selectable numberOfLines={2} style={styles.email}>{user?.email}</Text>
       </View>
-
-      {/* Settings */}
-      <View style={styles.settingsContainer}>
-        <Text style={styles.settingsLabel}>ACCOUNT SETTINGS</Text>
-        {settings.map((item, index) => (
-          <TouchableOpacity
-            key={index}
-            style={styles.settingsRow}
-            onPress={item.onPress}
-          >
-            <Text style={styles.settingsIcon}>{item.icon}</Text>
-            <Text style={styles.settingsText}>{item.label}</Text>
-            <Text style={styles.chevron}>›</Text>
-          </TouchableOpacity>
-        ))}
-      </View>
-
-      {/* Logout */}
-      <TouchableOpacity style={styles.logoutRow} onPress={handleLogout}>
-        <Text style={styles.logoutText}>Logout</Text>
-        <Text style={styles.logoutIcon}>→</Text>
+    </View>
+    <View style={styles.accessCard}>
+      <Text accessibilityRole="header" style={styles.sectionTitle}>Course access</Text>
+      <Text style={styles.accessLabel}>{access.label}</Text>
+      <TouchableOpacity accessibilityRole="button" style={styles.primaryButton}
+        onPress={() => navigation.navigate('Courses')}>
+        <Ionicons name="book-outline" size={18} color={colors.bgCard}/>
+        <Text style={styles.primaryLabel}>Open course</Text>
       </TouchableOpacity>
-
-    </SafeAreaView>
-  );
+      <TouchableOpacity accessibilityRole="button" style={styles.secondaryButton}
+        onPress={() => navigation.navigate('PurchaseHistory')}>
+        <Ionicons name="receipt-outline" size={18} color={colors.textSecondary}/>
+        <Text style={styles.secondaryLabel}>Purchase history</Text>
+      </TouchableOpacity>
+    </View>
+    <TouchableOpacity accessibilityRole="button" style={styles.settingsRow}
+      onPress={() => navigation.navigate('Settings')}>
+      <View style={styles.settingsLabel}>
+        <Ionicons name="settings-outline" size={19} color={colors.textSecondary}/>
+        <Text style={styles.settingsText}>Settings</Text>
+      </View>
+      <Ionicons name="chevron-forward" size={19} color={colors.textMuted}/>
+    </TouchableOpacity>
+  </StudioScreen>;
 }
 
+const card = {
+  backgroundColor: colors.bgCard,
+  borderRadius: 18,
+  borderWidth: 1,
+  borderColor: colors.borderSubtle,
+  shadowColor: colors.shadowColor,
+  shadowOpacity: colors.shadowOpacity,
+  shadowRadius: colors.shadowRadius,
+  shadowOffset: colors.shadowOffset,
+  elevation: colors.elevation,
+};
+
 const styles = StyleSheet.create({
-  container: {
-    flex: 1,
-    backgroundColor: colors.background,
-  },
-  avatarContainer: {
-    alignItems: 'center',
-    paddingVertical: 32,
-  },
-  avatarImage: {
-    width: 90,
-    height: 90,
-    borderRadius: 45,
-    marginBottom: 12,
-  },
-  avatar: {
-    width: 90,
-    height: 90,
-    borderRadius: 45,
-    backgroundColor: colors.primary,
-    alignItems: 'center',
-    justifyContent: 'center',
-    marginBottom: 12,
-  },
-  avatarText: {
-    fontSize: 36,
-    color: colors.white,
-    fontWeight: 'bold',
-  },
-  name: {
-    fontSize: 22,
-    fontWeight: 'bold',
-    color: colors.textDark,
-    marginBottom: 8,
-  },
-  settingsContainer: {
-    marginHorizontal: 20,
-    marginBottom: 8,
-  },
-  settingsLabel: {
-    fontSize: 11,
-    color: colors.textMuted,
-    fontWeight: '700',
-    marginBottom: 12,
-  },
-  settingsRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    backgroundColor: colors.white,
-    padding: 16,
-    borderRadius: 12,
-    marginBottom: 8,
-  },
-  settingsIcon: {
-    fontSize: 18,
-    marginRight: 12,
-  },
-  settingsText: {
-    flex: 1,
-    fontSize: 15,
-    color: colors.textDark,
-  },
-  chevron: {
-    fontSize: 20,
-    color: colors.textMuted,
-  },
-  logoutRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    marginHorizontal: 20,
-    padding: 16,
-    borderRadius: 12,
-  },
-  logoutText: {
-    flex: 1,
-    fontSize: 15,
-    color: colors.coral,
-    fontWeight: '600',
-  },
-  logoutIcon: {
-    fontSize: 18,
-    color: colors.coral,
-  },
+  userCard: { ...card, padding: 18, flexDirection: 'row', alignItems: 'center', gap: 14 },
+  avatar: { width: 56, height: 56, borderRadius: 28 },
+  avatarPlaceholder: { width: 56, height: 56, borderRadius: 28, backgroundColor: colors.brandSoft, alignItems: 'center', justifyContent: 'center' },
+  avatarInitial: { color: colors.brandPrimary, fontSize: 21, fontWeight: '700' },
+  userDetails: { flex: 1, gap: 4 },
+  name: { color: colors.textPrimary, fontFamily: 'serif', fontSize: 20, fontWeight: '600' },
+  email: { color: colors.textSecondary, fontSize: 13 },
+  accessCard: { ...card, padding: 18, gap: 12 },
+  sectionTitle: { color: colors.textPrimary, fontSize: 17, fontWeight: '700' },
+  accessLabel: { alignSelf: 'flex-start', color: colors.textPrimary, backgroundColor: colors.brandSoft, borderRadius: 999, paddingHorizontal: 12, paddingVertical: 7, fontSize: 14, fontWeight: '600' },
+  primaryButton: { height: 48, borderRadius: 12, backgroundColor: colors.brandPrimary, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8 },
+  primaryLabel: { color: colors.bgCard, fontSize: 15, fontWeight: '700' },
+  secondaryButton: { height: 48, borderRadius: 12, backgroundColor: colors.bgCard, borderWidth: 1, borderColor: colors.borderSubtle, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8 },
+  secondaryLabel: { color: colors.textPrimary, fontSize: 15, fontWeight: '600' },
+  settingsRow: { height: 52, paddingHorizontal: 16, backgroundColor: colors.bgCard, borderRadius: 14, borderWidth: 1, borderColor: colors.borderSubtle, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
+  settingsLabel: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+  settingsText: { color: colors.textPrimary, fontWeight: '600', fontSize: 15 },
 });

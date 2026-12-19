@@ -16,7 +16,7 @@ export function courseMetadata(courseId, course, enrollment, now = Date.now()) {
   return {
     id: courseId, title: course.title || 'Course', description: course.description || '', category: course.category || 'FOUNDATION',
     duration: course.duration || `${modules.length} lessons`, status: course.status || 'published',
-    pricePaise: configured ? course.pricePaise : null, currency: course.currency || 'INR', accessDays: configured ? course.accessDays : null,
+    pricePaise: configured ? course.pricePaise : null, currency: course.currency || 'INR', accessDays: configured || course.storeBilling ? course.accessDays ?? 30 : null,
     enrollmentOpen: configured && (!course.status || course.status === 'published'),
     // Explicit allowlists keep URLs, Bunny identifiers and future private fields off the catalog.
     modules: modules.map(m => ({ id: m.id, title: m.title, duration: m.duration || '', hasVideo: Boolean(m.videoUrl), hasPdf: Boolean(m.pdfUrl) })),

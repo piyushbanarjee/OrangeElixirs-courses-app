@@ -2,9 +2,7 @@
 const stamp = new Date().toISOString();
 const seed = {
   courses: [
-    { id: 'sample-1', title: 'The foundations of investing', category: 'FOUNDATION', description: 'Build confidence with the essentials of saving, investing, and making informed decisions.', pricePaise: 200000, accessDays: 22, status: 'published', playProductId: 'foundations', revision: 1, modules: [{ id: 'lesson-1', title: 'Start with your financial goals', duration: '12 min', videoUrl: 'https://example.com/lesson.mp4', pdfUrl: '' }], createdAt: stamp },
-    { id: 'sample-2', title: 'Understanding the stock market', category: 'MARKETS', description: 'Understand how markets work, read the signals, and develop a thoughtful investing approach.', pricePaise: 350000, accessDays: 30, status: 'draft', playProductId: 'markets', revision: 1, modules: [], createdAt: stamp },
-    { id: 'sample-3', title: 'Build your first portfolio', category: 'STRATEGY', description: 'Bring the fundamentals together to build and maintain a balanced portfolio.', pricePaise: 500000, accessDays: 45, status: 'draft', playProductId: 'portfolio', revision: 1, modules: [], createdAt: stamp },
+    { id: 'sample-1', title: 'The foundations of investing', category: 'FOUNDATION', description: 'Build confidence with the essentials of saving, investing, and making informed decisions.', plannedPricePaise: 200000, accessDays: 30, status: 'published', playProductId: 'foundations', revision: 1, modules: [{ id: 'lesson-1', title: 'Start with your financial goals', duration: '12 min', pdfUrl: 'https://example.com/chapter.pdf' }], createdAt: stamp },
   ],
   users: [{ id: 'student-1', displayName: 'Aarav Sharma', email: 'aarav@example.com', updatedAt: stamp }, { id: 'student-2', displayName: 'Meera Patel', email: 'meera@example.com', updatedAt: stamp }],
   reports: [{ id: 'report-1', postId: 'post-1', targetId: 'comment-1', type: 'reply', reportedUsername: 'Aarav Sharma', reportedUserEmail: 'aarav@example.com', content: 'A reply was flagged by a community member.', reason: 'Off-topic and disrespectful', status: 'open', createdAt: stamp }],

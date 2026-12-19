@@ -51,3 +51,35 @@ Reference: [Bunny advanced token authentication](https://bunny.net/docs/cdn/secu
 Native Google Play checkout, server purchase verification, real payment amounts/order records, account-bound purchase tokens, acknowledgement/retries, refunds/voided purchase synchronization, and billing test accounts. No simulated payment can unlock a paid course. The app can display server-created verified purchase records, but this milestone does not create paid records.
 
 Live Firebase/Bunny checks, signed APK/device verification, phone push notifications and pre-release dependency updates remain outstanding. The current portal preview is unchanged; its deployed static copy does not deploy these Firebase functions.
+
+## Review access and account deletion
+
+- The student sign-in screen includes a reviewer-only email and password entry.
+  Enable Firebase Email/Password when preparing the review environment. Ordinary
+  password accounts cannot use the forum or course APIs. Use a distinct
+  reviewer account for each store if separate credentials are needed.
+- With trusted Firebase Application Default Credentials, run
+  `node scripts/provision-reviewer.mjs PROJECT REVIEWER_EMAIL CHAPTER_ID`
+  from `admin-portal/functions` after a review-approved PDF chapter is published.
+  The script creates one account scoped to that chapter for 30 days. Keep the
+  generated password out of Git and share it only in the designated store
+  review form. Removing the `review_access/{uid}` grant cuts off reviewer
+  access. Disable the reviewer account when review is complete.
+- Students can start deletion from Profile. The external deletion page is
+  `/delete-account` on the Firebase-hosted portal. Configure Apple web sign-in
+  and verify both browser providers before publishing that URL in Play Console.
+  The account flow currently directs Apple-linked students to remove the
+  remaining Apple sign-in connection in Apple Account settings.
+- Deploy the updated functions, Firestore rules and indexes, and Firebase Hosting
+  together when the release environment is ready. Smoke-test deletion with a
+  disposable account and verify that a disabled review grant blocks its PDF.
+
+Run `npm run test:reviewer-storage` to exercise Auth, Firestore, and Storage
+in a disposable demo project. It uses a synthetic PDF and a local download
+ticket because the Storage emulator does not sign Google Cloud V4 URLs.
+After live Storage setup, separately verify the deployed runtime can sign a
+URL, read the PDF with that URL, and reject direct access to the object.
+
+To enable checkout later, configure both product IDs, set the RevenueCat
+webhook secret in Secret Manager, and set `ENABLE_REVENUECAT_WEBHOOK=true` in
+the functions project environment before deploying that endpoint.

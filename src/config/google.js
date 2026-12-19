@@ -1,3 +1,4 @@
+import { Platform } from 'react-native';
 import { GoogleSignin } from '@react-native-google-signin/google-signin';
 
 export function configureGoogleSignIn() {
@@ -5,5 +6,9 @@ export function configureGoogleSignIn() {
   if (!webClientId) {
     throw new Error('Google sign-in is not configured. Please contact support.');
   }
-  GoogleSignin.configure({ webClientId, offlineAccess: false });
+  const iosClientId = process.env.EXPO_PUBLIC_GOOGLE_IOS_CLIENT_ID;
+  if (Platform.OS === 'ios' && !iosClientId) {
+    throw new Error('Google sign-in for iPhone needs its Firebase iOS configuration.');
+  }
+  GoogleSignin.configure({ webClientId, iosClientId, offlineAccess: false });
 }

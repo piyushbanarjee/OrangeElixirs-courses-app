@@ -3,6 +3,9 @@ import assert from 'node:assert/strict';
 import request from 'supertest';
 import { initializeApp, deleteApp } from 'firebase-admin/app';
 import { getFirestore } from 'firebase-admin/firestore';
+import { processDueAccountDeletions } from '../account-deletion.mjs';
+import { testerGrantRef } from '../tester-grants.mjs';
+import { createApi } from '../api.mjs';
 import { createStudentApi } from '../student-api.mjs';
 
 describe('Student learning service', { skip: !process.env.FIRESTORE_EMULATOR_HOST }, () => {
@@ -29,6 +32,126 @@ describe('Student learning service', { skip: !process.env.FIRESTORE_EMULATOR_HOS
     assert.equal(response.body.items.length, 1); assert.equal(JSON.stringify(response.body).includes('https://'), false);
     const details = await as('get', '/courses/course').expect(200); assert.equal(details.body.course.modules[0].hasPdf, true);
   });
+  test('the PDF course accepts Apple identity and requires a verified paid pass', async () => {
+    const auth = { verifyIdToken: async uid => ({
+      uid, email_verified: true, firebase: { sign_in_provider: 'apple.com' },
+    }) };
+    const chapterApp = createStudentApi({
+      db, auth, chapterCourseId: 'course', now: () => clock,
+      signMedia: async (url, expiry) => ({ url: url + '?signed=1', expiresAt: new Date(expiry).toISOString() }),
+    });
+    const student = (method, path) => request(chapterApp)[method](path).set('Authorization', 'Bearer alice');
+    await student('get', '/courses/course').expect(200);
+    await student('post', '/courses/course/enroll').send({}).expect(409);
+    await student('get', '/courses/course/modules/lesson/media?kind=pdf').expect(403);
+    await enroll();
+    const pdf = await student('get', '/courses/course/modules/lesson/media?kind=pdf').expect(200);
+    assert.match(pdf.body.pdfUrl, /signed=1$/);
+    await student('get', '/courses/old-demo').expect(404);
+  });
+  test('reviewers see only their assigned chapter and lose access when the grant expires', async () => {
+    const auth = { verifyIdToken: async uid => ({
+      uid, email_verified: true, course_reviewer: uid === 'reviewer',
+      firebase: { sign_in_provider: 'password' },
+    }) };
+    const reviewApp = createStudentApi({
+      db, auth, chapterCourseId: 'course', now: () => clock,
+      signMedia: async (url, expiry) => ({ url, expiresAt: new Date(expiry).toISOString() }),
+    });
+    const get = (path, uid = 'reviewer') => request(reviewApp).get(path).set('Authorization', 'Bearer ' + uid);
+    const data = course();
+    data.modules.push({ id: 'private-chapter', title: 'Private chapter', pdfUrl: 'https://example.com/private.pdf' });
+    await db.doc('courses/course').set(data);
+    await db.doc('review_access/reviewer').set({ courseId: 'course', chapterId: 'lesson', expiresAtMs: clock + 60000 });
+    const result = await get('/courses/course').expect(200);
+    assert.deepEqual(result.body.course.modules.map(chapter => chapter.id), ['lesson']);
+    await get('/courses/course/modules/lesson/media?kind=pdf').expect(200);
+    await get('/courses/course/modules/private-chapter/media?kind=pdf').expect(404);
+    await get('/courses/course', 'regular-password-user').expect(403);
+    await get('/purchases').expect(200).expect(response => assert.deepEqual(response.body.items, []));
+    clock += 60001;
+    await get('/courses/course').expect(403);
+  });
+
+  test('deletion allows a fresh sign-in to cancel and removes the student only when due', async () => {
+    const removed = [];
+    const auth = {
+      verifyIdToken: async token => ({
+        uid: 'alice', email_verified: true, auth_time: clock / 1000 - (token === 'old' ? 600 : 0),
+        firebase: { sign_in_provider: 'google.com' },
+      }),
+      getUser: async () => ({ email: 'alice@example.com', providerData: [{ providerId: 'google.com' }] }),
+      deleteUser: async uid => { removed.push(uid); },
+    };
+    const removalApp = createStudentApi({ db, auth, now: () => clock, logger: console });
+    const remove = token => request(removalApp).post('/account/deletion-request')
+      .set('Authorization', 'Bearer ' + token).send({ confirm: true });
+    await db.doc('users/alice').set({ email: 'alice@example.com' });
+    await enroll();
+    await db.doc('forum_posts/alice-post').set({
+      authorUid: 'alice', authorEmail: 'alice@example.com', title: 'User content', likedBy: [],
+    });
+    const pausedApp = createStudentApi({ db, auth, deletionWorkerEnabled: false, now: () => clock });
+    await request(pausedApp).post('/account/deletion-request').set('Authorization', 'Bearer recent')
+      .send({ confirm: true }).expect(503);
+    assert.equal((await db.doc('account_deletions/alice').get()).exists, false);
+    await remove('old').expect(401);
+    assert.equal((await db.doc('users/alice').get()).exists, true);
+    const scheduled = await remove('recent').expect(200);
+    assert.equal(Date.parse(scheduled.body.deleteAfter) - clock, 30 * 86400000);
+    await processDueAccountDeletions({ db, auth, now: () => clock });
+    assert.deepEqual(removed, []);
+    const signBackIn = () => request(removalApp).post('/account/session').set('Authorization', 'Bearer recent').send({});
+    await signBackIn().expect(401);
+    clock += 2000;
+    await signBackIn().expect(200).expect(response => assert.equal(response.body.deletionCancelled, true));
+    assert.equal((await db.doc('users/alice').get()).exists, true);
+    await remove('recent').expect(200);
+    clock += 30 * 86400000;
+    await signBackIn().expect(409);
+    await processDueAccountDeletions({ db, auth, now: () => clock });
+    assert.deepEqual(removed, ['alice']);
+    assert.equal((await db.doc('users/alice').get()).exists, false);
+    assert.equal((await db.doc('users/alice/enrollments/course').get()).exists, false);
+    const post = (await db.doc('forum_posts/alice-post').get()).data();
+    assert.equal(post.deleted, true);
+    assert.equal(post.authorEmail, undefined);
+    await request(removalApp).get('/courses/course').set('Authorization', 'Bearer recent').expect(403);
+  });
+
+  test('tester grants match verified email and revocation preserves a paid pass', async () => {
+    const auth = { verifyIdToken: async uid => ({
+      uid, email: uid + '@example.test', email_verified: uid !== 'unverified',
+      firebase: { sign_in_provider: 'google.com' },
+    }) };
+    const testerApp = createStudentApi({
+      db, auth, chapterCourseId: 'course', now: () => clock,
+      signMedia: (url, expires) => ({ url, expiresAt: new Date(expires).toISOString() }),
+    });
+    const pdf = uid => request(testerApp).get('/courses/course/modules/lesson/media?kind=pdf')
+      .set('Authorization', 'Bearer ' + uid);
+    const grant = testerGrantRef(db, 'alice@example.test');
+    const admin = createApi({ db, auth, chapterCourseId: 'course' });
+    await db.doc('staff/owner').set({ role: 'owner', active: true });
+    await db.doc('staff/mod').set({ role: 'admin', active: true });
+    const invite = uid => request(admin).post('/tester-grants').set('Authorization', 'Bearer ' + uid)
+      .send({ email: ' Alice@Example.Test ', accessDays: 30 });
+    await invite('mod').expect(403);
+    await invite('owner').expect(201);
+    await pdf('alice').expect(200);
+    await pdf('bob').expect(403);
+    await pdf('unverified').expect(403);
+    const revoke = uid => request(admin).delete('/tester-grants/' + grant.id).set('Authorization', 'Bearer ' + uid);
+    await revoke('mod').expect(403);
+    await revoke('owner').expect(200);
+    await pdf('alice').expect(403);
+    await enroll();
+    await pdf('alice').expect(200);
+    await db.doc('users/alice/enrollments/course').delete();
+    await grant.set({ courseId: 'course', expiresAtMs: clock - 1 });
+    await pdf('alice').expect(403);
+  });
+
   test('direct media access is denied without enrollment, after expiry and after revocation', async () => {
     await as('get', '/courses/course/modules/lesson/media').expect(403);
     await enroll('alice', 'active', clock); await as('get', '/courses/course/modules/lesson/media').expect(403);

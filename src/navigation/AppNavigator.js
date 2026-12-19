@@ -1,5 +1,5 @@
 import React  from "react";
-import { NavigationContainer} from "@react-navigation/native"
+import { DefaultTheme, NavigationContainer} from "@react-navigation/native"
 import { createBottomTabNavigator } from '@react-navigation/bottom-tabs'
 import { createNativeStackNavigator } from '@react-navigation/native-stack';
 import {Ionicons} from '@expo/vector-icons'
@@ -8,12 +8,14 @@ import {Ionicons} from '@expo/vector-icons'
 import SplashScreen from '../screens/SplashScreen';
 import SignUpScreen from '../screens/SignUpScreen';
 import HomeScreen from '../screens/HomeScreen';
+import ReviewerSignInScreen from '../screens/ReviewerSignInScreen';
+import ForumComposerScreen from '../screens/ForumComposerScreen';
 import ForumScreen from '../screens/ForumScreen';
 import CoursesScreen from '../screens/CoursesScreen';
 import ProfileScreen from '../screens/ProfileScreen';
+import SettingsScreen, { AccountSettingsScreen } from '../screens/SettingsScreen';
 import PinSetupScreen from '../screens/PinSetupScreen';
 import PinLoginScreen from '../screens/PinLoginScreen';
-import CoursePlayerScreen from '../screens/CoursePlayerScreen';
 import PdfViewerScreen from '../screens/PdfViewerScreen';
 import NotificationsScreen from '../screens/NotificationsScreen';
 import CourseDetailsScreen from '../screens/CourseDetailsScreen';
@@ -24,6 +26,10 @@ import { protectScreen } from './ProtectedScreen';
 
 const Stack = createNativeStackNavigator();
 const Tab = createBottomTabNavigator();
+const navigationTheme = {
+    ...DefaultTheme,
+    colors: { ...DefaultTheme.colors, background: colors.background, card: colors.background, text: colors.textDark },
+};
 
 function MainTabs(){
     return(
@@ -33,7 +39,7 @@ function MainTabs(){
             tabBarActiveTintColor:colors.primary,
             tabBarInactiveTintColor: colors.textMuted,
             tabBarStyle:{
-                backgroundColor:colors.white,
+                backgroundColor:colors.background,
                 borderTopColor:colors.peach,
             },
             tabBarIcon:({focused, color, size}) => {
@@ -49,14 +55,16 @@ function MainTabs(){
         >
             <Tab.Screen name = "Home" component = {HomeScreen}/>
             <Tab.Screen name = "Forum" component={ForumScreen}/> 
-            <Tab.Screen name = "Courses" component={CoursesScreen}/> 
+            <Tab.Screen name = "Courses" component={CoursesScreen} options={{ title: 'Course' }}/>
             <Tab.Screen name = "Profile" component={ProfileScreen}/> 
         </Tab.Navigator>
     );
 }
 
 const ProtectedMain = protectScreen(MainTabs);
-const ProtectedPlayer = protectScreen(CoursePlayerScreen);
+const ProtectedSettings = protectScreen(SettingsScreen);
+const ProtectedAccount = protectScreen(AccountSettingsScreen);
+const ProtectedComposer = protectScreen(ForumComposerScreen);
 const ProtectedPdf = protectScreen(PdfViewerScreen);
 const ProtectedNotifications = protectScreen(NotificationsScreen);
 const ProtectedDetails = protectScreen(CourseDetailsScreen);
@@ -64,24 +72,28 @@ const ProtectedPurchases = protectScreen(PurchaseHistoryScreen);
 
 export default function AppNavigator(){
     return(
-        <NavigationContainer>
+        <NavigationContainer theme={navigationTheme}>
             <Stack.Navigator screenOptions={{headerShown:false}}>
                 <Stack.Screen name= "Splash" component={SplashScreen}/>
                 <Stack.Screen name= "SignUp" component={SignUpScreen}/>
+                <Stack.Screen name="ReviewerSignIn" component={ReviewerSignInScreen}
+                    options={{ headerShown: true, title: 'Sign-in help' }}/>
+                <Stack.Screen name="ForumComposer" component={ProtectedComposer}
+                    options={{ headerShown: true, title: 'New forum post' }}/>
                 <Stack.Screen name= "Main" component={ProtectedMain}/>
                 <Stack.Screen name="PinSetup" component={PinSetupScreen} />
                 <Stack.Screen name="PinLogin" component={PinLoginScreen} />
+                <Stack.Screen name="Settings" component={ProtectedSettings} options={{ headerShown: true, title: 'Settings' }}/>
+                <Stack.Screen name="AccountSettings" component={ProtectedAccount} options={{ headerShown: true, title: 'Account' }}/>
                 <Stack.Screen name="Notifications" component={ProtectedNotifications} />
                 <Stack.Screen name="CourseDetails" component={ProtectedDetails} />
                 <Stack.Screen name="PurchaseHistory" component={ProtectedPurchases} />
-                <Stack.Screen name="CoursePlayer" component={ProtectedPlayer} />
                 <Stack.Screen 
                     name="PdfViewer" 
                     component={ProtectedPdf}
                     options={({ route }) => ({ 
                         headerShown: true, 
                         title: route.params?.title || 'Notes',
-                        headerStyle: { backgroundColor: colors.white },
                         headerTintColor: colors.primary,
                         headerTitleStyle: { fontWeight: 'bold' }
                     })} 

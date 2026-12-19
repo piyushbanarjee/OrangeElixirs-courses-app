@@ -8,3 +8,10 @@
 
 /* Keep secondary text readable on the pale workspace surfaces. */
 .page-heading p,.stat-top,.stat-card p,.course-strip p,.community-card p,.course-body>p,.course-meta,.discussion-row p,.gentle-note p,.field>span{color:#737c66}.mini-label,.eyebrow,.nav-label{color:#7b826e}.hint{color:#767f69}.login-grid section>p{color:#758064}
+
+.single-course form { display: grid; gap: 20px; }
+.course-settings-panel { display: grid; gap: 16px; padding: 24px; }
+.course-settings-panel h2 { margin: 0; }
+.course-store-links { display: flex; flex-wrap: wrap; gap: 14px; }
+.course-store-links a { color: #9e3716; font-weight: 600; text-underline-offset: 3px; }
+.course-save { position: sticky; bottom: 0; display: flex; align-items: center; gap: 12px; padding: 12px 16px; background: #fff; border: 1px solid #e8e4dc; border-radius: 12px; z-index: 2; }

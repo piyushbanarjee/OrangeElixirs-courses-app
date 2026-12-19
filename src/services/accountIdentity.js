@@ -1,0 +1,39 @@
+import * as Apple from 'expo-apple-authentication';
+import * as Crypto from 'expo-crypto';
+import { GoogleSignin } from '@react-native-google-signin/google-signin';
+import { configureGoogleSignIn } from '../config/google';
+import { GoogleAuthProvider, OAuthProvider, linkWithCredential, reauthenticateWithCredential } from 'firebase/auth';
+import { auth } from '../config/firebase';
+
+export async function appleCredential() {
+  const rawNonce = Crypto.randomUUID();
+  const nonce = await Crypto.digestStringAsync(Crypto.CryptoDigestAlgorithm.SHA256, rawNonce);
+  const result = await Apple.signInAsync({ nonce, requestedScopes: [Apple.AppleAuthenticationScope.EMAIL] });
+  if (!result.identityToken) throw new Error('Apple did not return a sign-in token.');
+  return new OAuthProvider('apple.com').credential({ idToken: result.identityToken, rawNonce });
+}
+
+async function googleCredential() {
+  configureGoogleSignIn();
+  await GoogleSignin.signOut().catch(() => {});
+  const result = await GoogleSignin.signIn();
+  const idToken = result?.data?.idToken || result?.idToken;
+  if (!idToken) throw new Error('Google sign-in was not completed.');
+  return GoogleAuthProvider.credential(idToken);
+}
+
+export async function linkIdentity(provider) {
+  const user = auth.currentUser;
+  const credential = await (provider === 'apple.com' ? appleCredential() : googleCredential());
+  if (!user || auth.currentUser?.uid !== user.uid) throw new Error('Your account changed. Try again.');
+  await linkWithCredential(user, credential);
+}
+
+export async function confirmAccountIdentity(useApple) {
+  const user = auth.currentUser;
+  if (!user) throw new Error('Sign in again to continue.');
+  const credential = await (useApple ? appleCredential() : googleCredential());
+  if (auth.currentUser?.uid !== user.uid) throw new Error('Your account changed. Try again.');
+  await reauthenticateWithCredential(user, credential);
+  await user.getIdToken(true);
+}

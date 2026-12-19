@@ -17,6 +17,7 @@ export function createPinStore({ storage, digest, randomSalt, now = Date.now }) 
   };
   const write = (uid, record) => storage.setItemAsync(keyFor(uid), JSON.stringify(record));
   return {
+    async clearPin(uid) { await storage.deleteItemAsync(keyFor(uid)); },
     async hasPin(uid) { return Boolean(await read(uid)); },
     async savePin(uid, pin) {
       keyFor(uid);

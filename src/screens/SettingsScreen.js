@@ -1,0 +1,94 @@
+import React, { useRef, useState } from 'react';
+import { Alert, Platform, Text, View } from 'react-native';
+import { signOut } from 'firebase/auth';
+import { auth } from '../config/firebase';
+import { confirmAccountIdentity, linkIdentity } from '../services/accountIdentity';
+import { studentApi } from '../services/studentApi';
+import { lockSession } from '../security/session';
+import { StudioButton, StudioScreen, studioStyles } from '../components/StudioScreen';
+
+async function leaveAccount(navigation) {
+  await signOut(auth);
+  lockSession();
+  navigation.reset({ index: 0, routes: [{ name: 'SignUp' }] });
+}
+
+export function AccountSettingsScreen({ navigation }) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const inFlight = useRef(false);
+  function confirm() {
+    Alert.alert('Schedule account deletion?', 'Your account will be deleted after 30 days. Sign in again before the deadline to cancel the request.', [
+      { text: 'Keep account', style: 'cancel' },
+      { text: 'Schedule deletion', style: 'destructive', onPress: schedule },
+    ]);
+  }
+  async function schedule() {
+    if (inFlight.current) return;
+    inFlight.current = true;
+    setBusy(true);
+    setError('');
+    try {
+      const user = auth.currentUser;
+      if (!user) throw new Error('Sign in again to continue.');
+      const hasGoogle = user.providerData.some(provider => provider.providerId === 'google.com');
+      await confirmAccountIdentity(!hasGoogle);
+      const { deleteAfter } = await studentApi('/account/deletion-request', { confirm: true });
+      Alert.alert('Deletion scheduled', 'Your account is scheduled for deletion on ' +
+        new Date(deleteAfter).toLocaleString() + '. Sign back in before then to cancel.',
+        [{ text: 'Sign out', onPress: () => leaveAccount(navigation).catch(e => setError(e.message)) }],
+        { cancelable: false });
+    } catch (e) {
+      if (e.code !== 'ERR_REQUEST_CANCELED') setError(e.message || 'Could not schedule deletion.');
+    } finally {
+      inFlight.current = false;
+      setBusy(false);
+    }
+  }
+  return <StudioScreen header>
+    <Text accessibilityRole="header" style={studioStyles.heading}>Account</Text>
+    <View style={studioStyles.card}>
+      <Text style={studioStyles.label}>Delete account</Text>
+      <Text style={studioStyles.body}>Deletion removes your profile, course access and forum content after 30 days. Signing back in before the deadline cancels it.</Text>
+      {!!error && <Text accessibilityRole="alert" style={studioStyles.error}>{error}</Text>}
+      <StudioButton title={busy ? 'Scheduling…' : 'Request account deletion'} disabled={busy} secondary onPress={confirm}/>
+    </View>
+  </StudioScreen>;
+}
+
+export default function SettingsScreen({ navigation }) {
+  const [busy, setBusy] = useState(false);
+  const [version, setVersion] = useState(0);
+  const user = auth.currentUser;
+  const providers = new Set(user?.providerData.map(provider => provider.providerId));
+  const reviewer = providers.has('password');
+
+  async function link(provider) {
+    setBusy(true);
+    try { await linkIdentity(provider); setVersion(version + 1); Alert.alert('Sign-in linked'); }
+    catch (e) { if (e.code !== 'ERR_REQUEST_CANCELED') Alert.alert('Could not link sign-in', e.message); }
+    finally { setBusy(false); }
+  }
+
+  return <StudioScreen header>
+    <Text accessibilityRole="header" style={studioStyles.heading}>Settings</Text>
+    <View style={studioStyles.card}>
+      <Text accessibilityRole="header" style={studioStyles.label}>Sign-in and security</Text>
+      <StudioButton title="Change PIN" secondary onPress={() => navigation.navigate('PinLogin', { changePin: true })}/>
+      {Platform.OS === 'ios' && !reviewer && !providers.has('apple.com') &&
+        <StudioButton title="Link Apple sign-in" secondary disabled={busy} onPress={() => link('apple.com')}/>}
+      {Platform.OS === 'ios' && !reviewer && !providers.has('google.com') &&
+        <StudioButton title="Link Google sign-in" secondary disabled={busy} onPress={() => link('google.com')}/>}
+    </View>
+    <View style={studioStyles.card}>
+      <Text accessibilityRole="header" style={studioStyles.label}>Notifications</Text>
+      <StudioButton title="Open inbox" secondary onPress={() => navigation.navigate('Notifications')}/>
+    </View>
+    <View style={studioStyles.card}>
+      <Text accessibilityRole="header" style={studioStyles.label}>Account and privacy</Text>
+      {!reviewer && <StudioButton title="Account options" secondary onPress={() => navigation.navigate('AccountSettings')}/>}
+      <StudioButton title="Sign out" secondary onPress={() => leaveAccount(navigation)
+        .catch(e => Alert.alert('Could not sign out', e.message))}/>
+    </View>
+  </StudioScreen>;
+}

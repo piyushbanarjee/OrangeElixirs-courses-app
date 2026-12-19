@@ -1,8 +1,9 @@
 import express from 'express';
 import { randomUUID } from 'node:crypto';
+import { testerEmail, testerGrantRef } from './tester-grants.mjs';
 import { AppError, requireValue, text, id, courseInput, moderatorAction, assertRole } from './domain.mjs';
 
-export function createApi({ db, auth, bunny, allowedOrigins = [], logger = console }) {
+export function createApi({ db, auth, bunny, allowedOrigins = [], chapterCourseId, logger = console }) {
   const app = express();
   app.disable('x-powered-by');
   app.use((req, res, next) => {
@@ -56,6 +57,31 @@ export function createApi({ db, auth, bunny, allowedOrigins = [], logger = conso
   };
   app.get('/session', route(async (req, res) => res.json({ uid: req.actor.uid, email: req.actor.email, role: req.actor.role,
     media: { pdf: bunny.configured, video: bunny.videoConfigured } })));
+  app.get('/tester-grants', route(async (req, res) => {
+    assertRole(req.actor, true);
+    res.json(await page('tester_grants', req.query.cursor));
+  }));
+  app.post('/tester-grants', route(async (req, res) => {
+    const email = testerEmail(req.body.email);
+    const validity = req.body.accessDays;
+    requireValue(chapterCourseId && email, 'Enter a valid tester email address.');
+    requireValue(Number.isInteger(validity) && validity >= 1 && validity <= 365,
+      'Choose 1 to 365 days of tester access.');
+    const ref = testerGrantRef(db, email);
+    await commit(req.actor, true, 'tester.invite', ref.id, async tx => {
+      const time = Date.now();
+      tx.set(ref, { email, courseId: chapterCourseId, expiresAtMs: time + validity * 86400000, updatedAtMs: time });
+    });
+    res.status(201).json({ ok: true });
+  }));
+  app.delete('/tester-grants/:id', route(async (req, res) => {
+    const ref = db.doc('tester_grants/' + id(req.params.id));
+    await commit(req.actor, true, 'tester.revoke', ref.id, async tx => {
+      requireValue((await tx.get(ref)).exists, 'Tester invitation not found.', 404);
+      tx.update(ref, { revokedAtMs: Date.now() });
+    });
+    res.json({ ok: true });
+  }));
   app.get('/overview', route(async (req, res) => {
     const collections = ['users', 'courses', 'reports'];
     const results = await Promise.all(collections.map(c => db.collection(c).count().get()));
@@ -64,25 +90,50 @@ export function createApi({ db, auth, bunny, allowedOrigins = [], logger = conso
   for (const name of ['courses', 'reports', 'users', 'staff', 'admin_audit']) {
     app.get(`/${name}`, route(async (req, res) => {
       if (['staff', 'admin_audit'].includes(name)) assertRole(req.actor, true);
+      if (name === 'courses' && chapterCourseId) {
+        const course = await db.doc('courses/' + chapterCourseId).get();
+        return res.json({ items: course.exists ? [{ ...course.data(), id: course.id }] : [], next: null });
+      }
       res.json(await page(name, req.query.cursor));
     }));
   }
+  const readCourseInput = input => {
+    if (!chapterCourseId) return courseInput(input);
+    const data = courseInput({ ...input, pricePaise: 0, accessDays: input.accessDays ?? 30, playProductId: '' });
+    if (data.status === 'published') {
+      requireValue(data.modules.every(chapter => bunny.ownsPdf(chapter.pdfUrl)), 'Upload a PDF for every chapter before publishing.');
+    }
+    const plannedPricePaise = input.plannedPricePaise ?? null;
+    requireValue(plannedPricePaise === null || (Number.isSafeInteger(plannedPricePaise) &&
+      plannedPricePaise >= 0 && plannedPricePaise <= 100000000), 'Enter a valid planned price.');
+    return { ...data, storeBilling: true, plannedPricePaise, pricePaise: null, modules: data.modules.map(({ id, title, pdfUrl }) => ({ id, title, pdfUrl })) };
+  };
   app.post('/courses', route(async (req, res) => {
-    const data = courseInput(req.body);
-    const ref = db.collection('courses').doc();
+    const data = readCourseInput(req.body);
+    const ref = chapterCourseId ? db.doc("courses/" + chapterCourseId) : db.collection('courses').doc();
     await commit(req.actor, true, 'course.create', ref.id, async tx => {
+      if (chapterCourseId) data.accessTerms = [{ effectiveAtMs: 0, accessDays: data.accessDays }];
+      if (chapterCourseId) requireValue(!(await tx.get(ref)).exists, 'The course already exists. Edit it instead.', 409);
       tx.create(ref, { ...data, revision: 1, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() });
     });
     res.status(201).json({ id: ref.id });
   }));
   app.put('/courses/:id', route(async (req, res) => {
     const ref = db.doc(`courses/${id(req.params.id)}`);
-    const data = courseInput(req.body);
+    const data = readCourseInput(req.body);
     await commit(req.actor, true, 'course.update', ref.id, async tx => {
       const current = await tx.get(ref);
       requireValue(current.exists, 'Course not found.', 404);
       requireValue((current.data().revision || 0) === req.body.expectedRevision, 'This course changed elsewhere. Reload before saving.', 409);
-      tx.update(ref, { ...data, revision: (current.data().revision || 0) + 1, updatedAt: new Date().toISOString() });
+      const previous = current.data();
+      const effectiveAtMs = Date.now();
+      if (chapterCourseId && data.accessDays !== (previous.accessDays ?? 30)) {
+        data.accessTerms = [
+          ...(previous.accessTerms || [{ effectiveAtMs: 0, accessDays: previous.accessDays ?? 30 }]),
+          { effectiveAtMs, accessDays: data.accessDays },
+        ];
+      }
+      tx.update(ref, { ...data, revision: (previous.revision || 0) + 1, updatedAt: new Date(effectiveAtMs).toISOString() });
     });
     res.json({ ok: true });
   }));
@@ -181,12 +232,13 @@ export function createApi({ db, auth, bunny, allowedOrigins = [], logger = conso
     res.json({ ok: true });
   }));
   app.post('/media/video', route(async (req, res) => {
-    assertRole(req.actor, true); const video = await bunny.createVideo(req.body.title);
+    assertRole(req.actor, true); requireValue(bunny.videoConfigured, 'Video uploads are unavailable.', 404); const video = await bunny.createVideo(req.body.title);
     await db.doc(`admin_media/${video.videoId}`).set({ kind: 'video', createdBy: req.actor.uid, createdAt: new Date().toISOString() });
     res.status(201).json(video);
   }));
   app.get('/media/video/:id', route(async (req, res) => {
     assertRole(req.actor, true);
+    requireValue(bunny.videoConfigured, 'Video uploads are unavailable.', 404);
     const videoId = id(req.params.id);
     const media = await db.doc(`admin_media/${videoId}`).get();
     requireValue(media.exists && media.data().kind === 'video', 'This video is not managed by this workspace.', 404);

@@ -188,6 +188,8 @@ export default function PinLoginScreen({ navigation, route }) {
                 return (
                   <TouchableOpacity
                     key={colIndex}
+                    accessibilityRole="button"
+                    accessibilityLabel="Delete last digit"
                     style={styles.key}
                     onPress={handleDelete}
                   >
@@ -198,6 +200,8 @@ export default function PinLoginScreen({ navigation, route }) {
               return (
                 <TouchableOpacity
                   key={colIndex}
+                  accessibilityRole="button"
+                  accessibilityLabel={`PIN digit ${num}`}
                   style={styles.key}
                   onPress={() => handleNumberPress(num)}
                 >
@@ -211,6 +215,8 @@ export default function PinLoginScreen({ navigation, route }) {
 
       {/* Fingerprint */}
       <TouchableOpacity 
+        accessibilityRole="button"
+        accessibilityLabel="Unlock with fingerprint or biometrics"
         style={styles.fingerprintContainer}
         onPress={handleManualBiometricPress}
       >
@@ -218,14 +224,14 @@ export default function PinLoginScreen({ navigation, route }) {
         <Text style={styles.fingerprintText}>USE FINGERPRINT</Text>
       </TouchableOpacity>
 
-      <TouchableOpacity onPress={async () => {
+      <TouchableOpacity accessibilityRole="button" accessibilityLabel="Forgot PIN? Sign in with Google again" onPress={async () => {
         lockSession();
         try {
           try { configureGoogleSignIn(); await GoogleSignin.signOut(); } catch (_) {}
           await signOut(auth);
           navigation.reset({ index: 0, routes: [{ name: 'SignUp' }] });
         } catch (_) { setError('Could not sign out. Please try again.'); }
-      }} style={{ marginTop: 18 }}>
+      }} style={{ marginTop: 18, minHeight: 44, justifyContent: 'center', paddingHorizontal: 12 }}>
         <Text style={{ color: colors.textMuted, fontSize: 12 }}>Forgot PIN? Sign in with Google again</Text>
       </TouchableOpacity>
       <View style={styles.glow} pointerEvents="none" />
@@ -312,7 +318,11 @@ const styles = StyleSheet.create({
   },
   fingerprintContainer: {
     alignItems: 'center',
-    marginTop: 32,
+    justifyContent: 'center',
+    minHeight: 48,
+    minWidth: 160,
+    paddingHorizontal: 16,
+    marginTop: 28,
   },
   fingerprintIcon: {
     fontSize: 36,

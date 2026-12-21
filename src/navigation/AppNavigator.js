@@ -14,6 +14,8 @@ import ForumScreen from '../screens/ForumScreen';
 import CoursesScreen from '../screens/CoursesScreen';
 import ProfileScreen from '../screens/ProfileScreen';
 import SettingsScreen, { AccountSettingsScreen } from '../screens/SettingsScreen';
+import BlockedUsersScreen from '../screens/BlockedUsersScreen';
+import LegalScreen from '../screens/LegalScreen';
 import PinSetupScreen from '../screens/PinSetupScreen';
 import PinLoginScreen from '../screens/PinLoginScreen';
 import PdfViewerScreen from '../screens/PdfViewerScreen';
@@ -63,6 +65,7 @@ function MainTabs(){
 
 const ProtectedMain = protectScreen(MainTabs);
 const ProtectedSettings = protectScreen(SettingsScreen);
+const ProtectedBlockedUsers = protectScreen(BlockedUsersScreen);
 const ProtectedAccount = protectScreen(AccountSettingsScreen);
 const ProtectedComposer = protectScreen(ForumComposerScreen);
 const ProtectedPdf = protectScreen(PdfViewerScreen);
@@ -84,6 +87,8 @@ export default function AppNavigator(){
                 <Stack.Screen name="PinSetup" component={PinSetupScreen} />
                 <Stack.Screen name="PinLogin" component={PinLoginScreen} />
                 <Stack.Screen name="Settings" component={ProtectedSettings} options={{ headerShown: true, title: 'Settings' }}/>
+                <Stack.Screen name="BlockedUsers" component={ProtectedBlockedUsers} options={{ headerShown: true, title: 'Blocked users' }}/>
+                <Stack.Screen name="Legal" component={LegalScreen} options={{ headerShown: true, title: 'Legal & policies' }}/>
                 <Stack.Screen name="AccountSettings" component={ProtectedAccount} options={{ headerShown: true, title: 'Account' }}/>
                 <Stack.Screen name="Notifications" component={ProtectedNotifications} />
                 <Stack.Screen name="CourseDetails" component={ProtectedDetails} />

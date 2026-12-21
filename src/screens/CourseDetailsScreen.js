@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { View, Text, ScrollView, TouchableOpacity, ActivityIndicator, StyleSheet } from 'react-native';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import { doc, onSnapshot } from 'firebase/firestore';
@@ -11,13 +12,30 @@ import { studentApi } from '../services/studentApi';
 import { colors } from '../theme/colors';
 import { studio, studioStyles } from '../components/StudioScreen';
 
+const pendingKey = (uid, courseId) => `pending_purchase:${uid}:${courseId}`;
+
 export default function CourseDetailsScreen({ route, navigation }) {
   const courseId = route?.params?.courseId || 'orange-elixirs-course';
   const { course, loading, error, clockOffset, reload } = useCourse(courseId);
-  const [busy, setBusy] = useState(false), [actionError, setActionError] = useState(''), [now, setNow] = useState(Date.now());
+  const [busy, setBusy] = useState(false), [pendingVerification, setPendingVerification] = useState(false), [actionError, setActionError] = useState(''), [now, setNow] = useState(Date.now());
   useEffect(() => { const timer = setInterval(() => setNow(Date.now()), 1000); return () => clearInterval(timer); }, []);
   const access = remainingAccess(course?.access, now + clockOffset);
   const [completed, setCompleted] = useState([]);
+  useEffect(() => {
+    const uid = auth.currentUser?.uid;
+    if (!uid || !courseId) return;
+    AsyncStorage.getItem(pendingKey(uid, courseId)).then(value => {
+      if (value === '1') setPendingVerification(true);
+    }).catch(() => {});
+  }, [courseId]);
+  useEffect(() => {
+    const uid = auth.currentUser?.uid;
+    if (uid && access.state === 'active' && pendingVerification) {
+      setPendingVerification(false);
+      setNotice('');
+      AsyncStorage.removeItem(pendingKey(uid, courseId)).catch(() => {});
+    }
+  }, [access.state, pendingVerification, courseId]);
   useEffect(() => {
     const uid = auth.currentUser?.uid;
     if (!course || !uid) return;
@@ -34,8 +52,27 @@ export default function CourseDetailsScreen({ route, navigation }) {
     }
     return () => { active = false; };
   }, [course?.id, access.state]);
+  const verifyPending = async () => {
+    const uid = auth.currentUser?.uid;
+    if (!uid) return;
+    setBusy(true); setActionError('');
+    try {
+      const { course: latest } = await studentApi('/courses/' + encodeURIComponent(courseId));
+      if (latest.access.state === 'active') {
+        setPendingVerification(false);
+        setNotice('');
+        await AsyncStorage.removeItem(pendingKey(uid, courseId)).catch(() => {});
+      } else {
+        setNotice('Access is still being verified. Check again shortly before trying to pay again.');
+      }
+      reload();
+    } catch (e) {
+      setActionError(e.message || 'Could not refresh access.');
+    } finally { setBusy(false); }
+  };
   const checkout = async (action, isPurchase = false) => {
-    if (busy) return;
+    if (busy || (isPurchase && pendingVerification)) return;
+    const uid = auth.currentUser?.uid;
     setBusy(true); setActionError(''); setNotice('');
     try {
       const path = '/courses/' + encodeURIComponent(courseId);
@@ -44,9 +81,18 @@ export default function CourseDetailsScreen({ route, navigation }) {
         if (latest.access.state === 'active') { reload(); return; }
       }
       await action();
+      if (isPurchase && uid) {
+        setPendingVerification(true);
+        await AsyncStorage.setItem(pendingKey(uid, courseId), '1').catch(() => {});
+      }
       for (let attempt = 0; attempt < 4; attempt++) {
         const { course: latest } = await studentApi(path);
-        if (latest.access.state === 'active') { reload(); return; }
+        if (latest.access.state === 'active') {
+          setPendingVerification(false);
+          if (uid) await AsyncStorage.removeItem(pendingKey(uid, courseId)).catch(() => {});
+          reload();
+          return;
+        }
         if (attempt < 3) await new Promise(resolve => setTimeout(resolve, 1500));
       }
       setNotice('Access is still being verified. Refresh access before trying to pay again.');
@@ -81,13 +127,13 @@ export default function CourseDetailsScreen({ route, navigation }) {
         {access.state !== 'active' && <>
           <Text style={styles.description}>One payment gives you {validity} days of reading access.</Text>
           {product && course.status === 'published' ? <>
-            <TouchableOpacity disabled={busy} style={styles.button} onPress={() => checkout(() => purchasePass(product), true)}>
-              <Text style={styles.buttonText}>{busy ? 'Checking with the store…' : 'Buy ' + validity + ' days · ' + product.priceString}</Text>
+            <TouchableOpacity disabled={busy || pendingVerification} style={[styles.button, (busy || pendingVerification) && { opacity: 0.6 }]} onPress={() => checkout(() => purchasePass(product), true)}>
+              <Text style={styles.buttonText}>{busy || pendingVerification ? 'Checking with the store…' : 'Buy ' + validity + ' days · ' + product.priceString}</Text>
             </TouchableOpacity>
             <TouchableOpacity disabled={busy} style={styles.back} onPress={() => checkout(restorePass)}><Text style={styles.backText}>Restore purchases</Text></TouchableOpacity>
           </> : <Text style={styles.muted}>Checkout is currently unavailable.</Text>}
           {notice ? <Text style={styles.notice}>{notice}</Text> : null}
-          <TouchableOpacity onPress={reload}><Text style={styles.backText}>Refresh access</Text></TouchableOpacity>
+          <TouchableOpacity disabled={busy} onPress={pendingVerification ? verifyPending : reload}><Text style={styles.backText}>Refresh access</Text></TouchableOpacity>
         </>}
         {actionError ? <Text style={styles.error}>{actionError}</Text> : null}
       </View>}

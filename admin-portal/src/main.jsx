@@ -65,24 +65,41 @@ function App() {
       {demo && <div className="demo-banner">Sample workspace · Changes stay in this browser session.<button onClick={signOut}>Exit sample</button></div>}
       <main className="content">{error && <div className="error" role="alert"><AlertCircle size={18}/><span>{error}</span><button className="icon" aria-label="Dismiss error" onClick={() => setError('')}><X size={16}/></button></div>}{notice && <div className="toast" role="status"><Check size={18}/>{notice}</div>}
       <Workspace key={`${demo}-${current[0]}`} page={current[0]} request={request} owner={owner} demo={demo} session={session} run={run} pending={pending} version={version} navigate={setPage}/>
-      </main><footer className="main-footer">ORANGE ELIXERS STUDIO <span>A space to teach. A community to grow.</span></footer></div></div>;
+      </main><footer className="main-footer">ORANGE ELIXERS STUDIO <span>Educational content only — not investment advice.</span></footer></div></div>;
 }
 
 function Workspace({ page, request, owner, demo, session, run, pending, version, navigate }) {
   const [items, setItems] = useState([]), [next, setNext] = useState(null), [stats, setStats] = useState(null), [loading, setLoading] = useState(true), [error, setError] = useState('');
   const [search, setSearch] = useState(''), [filter, setFilter] = useState('all'), [discussion, setDiscussion] = useState(null), [action, setAction] = useState(null);
+  const serverSearch = page === 'users' || page === 'reports';
+  const buildPath = (append = false) => {
+    const params = new URLSearchParams();
+    if (append && next) params.set('cursor', next);
+    if (serverSearch && search.trim()) params.set('q', search.trim());
+    if (page === 'reports' && filter !== 'all') params.set('status', filter);
+    const qs = params.toString();
+    return `/${page}${qs ? `?${qs}` : ''}`;
+  };
   const load = async (append = false) => {
     setLoading(true); setError('');
     try {
       if (page === 'overview') { const [overview, courses] = await Promise.all([request('/overview'), request('/courses')]); setStats(overview); setItems(sortNewest(courses.items)); }
-      else { const result = await request(`/${page}${append && next ? `?cursor=${encodeURIComponent(next)}` : ''}`); setItems(old => append ? [...old, ...result.items] : sortNewest(result.items)); setNext(result.next); }
+      else { const result = await request(buildPath(append)); setItems(old => append ? [...old, ...result.items] : sortNewest(result.items)); setNext(result.next); }
     } catch (e) { setError(e.message); } finally { setLoading(false); }
   };
-  useEffect(() => { let active = true; setLoading(true); const fetchData = async () => { try {
-    if (page === 'overview') { const [overview, courses] = await Promise.all([request('/overview'), request('/courses')]); if (active) { setStats(overview); setItems(sortNewest(courses.items)); } }
-    else { const result = await request(`/${page}`); if (active) { setItems(sortNewest(result.items)); setNext(result.next); } }
-    if (active) setError('');
-  } catch (e) { if (active) setError(e.message); } finally { if (active) setLoading(false); } }; fetchData(); return () => { active = false; }; }, [page, version]);
+  useEffect(() => {
+    let active = true;
+    const delay = serverSearch && search.trim() ? 250 : 0;
+    const timer = setTimeout(async () => {
+      setLoading(true);
+      try {
+        if (page === 'overview') { const [overview, courses] = await Promise.all([request('/overview'), request('/courses')]); if (active) { setStats(overview); setItems(sortNewest(courses.items)); } }
+        else { const result = await request(buildPath(false)); if (active) { setItems(sortNewest(result.items)); setNext(result.next); } }
+        if (active) setError('');
+      } catch (e) { if (active) setError(e.message); } finally { if (active) setLoading(false); }
+    }, delay);
+    return () => { active = false; clearTimeout(timer); };
+  }, [page, version, ...(serverSearch ? [search, filter] : [])]);
   const filtered = items.filter(item => JSON.stringify([item.title, item.displayName, item.email, item.username, item.reportedUsername, item.reason, item.action, item.actorEmail]).toLowerCase().includes(search.toLowerCase())).filter(item => filter === 'all' || (page === 'reports' ? (item.status || 'open') === filter : (item.status || 'published') === filter));
   const names = { courses: ['Your course library', 'Build thoughtful courses. Publish when you’re ready.'], forum: ['Good conversations start here.', 'Stay close to the questions your community is asking.'], reports: ['Keep the community welcoming.', 'Review reports, act thoughtfully, and leave a clear record.'], users: ['The people behind the progress.', 'Google identities, forum access, and a little peace of mind.'], staff: ['A trusted team.', 'Give moderators the tools to care for your community.'], admin_audit: ['A clear record.', 'Every administrative change, attributed to a real account.'] };
   if (page === 'overview') return <><div className="page-heading"><div><span className="eyebrow">A LITTLE PERSPECTIVE</span><h1>Your classroom, at a glance.</h1><p>Welcome back. Let’s keep good things moving.</p></div>{owner && <button className="primary" onClick={() => navigate('courses')}>Manage course</button>}</div>{error && <div role="alert" className="error">{error}<button className="secondary" onClick={() => load()}>Retry</button></div>}<div className="stats"><Stat icon={Users} label="Students" value={stats?.users} text="Google-connected learners"/><Stat icon={BookOpen} label="Courses" value={stats?.courses} text="Room for your next big idea"/><Stat icon={ShieldCheck} label="Reports" value={stats?.reports} text="Community reports received"/></div><div className="overview-grid"><section className="panel"><div className="section-head"><div><span className="mini-label">TEACH SOMETHING THAT MATTERS</span><h2>Your course</h2></div>{owner && <button className="text-button" onClick={() => navigate('courses')}>Open course</button>}</div>{loading ? <Loading/> : items.length ? items.slice(0, 3).map((c, index) => <div className="course-strip" key={c.id}><div className={`course-tile tile-${index % 3}`}><BookOpen/></div><div><h3>{c.title}</h3><p>{c.modules?.length || 0} chapters <span>·</span> {c.accessDays || '—'} days of access</p></div><Badge value={c.status || 'published'}/></div>) : <Empty title="Your first course starts here" text="Create a draft, add lessons, and publish when it’s ready."/>}</section><section className="community-card"><div className="community-art"><MessagesSquare size={42}/><span className="spark one">✦</span><span className="spark two">✦</span></div><span className="mini-label">MORE THAN A CLASSROOM</span><h2>Be part of<br/>the conversation.</h2><p>Answer a question. Share a perspective. Help someone take their next step.</p><button className="secondary" onClick={() => navigate('forum')}>Visit the community <ArrowUpRight size={16}/></button></section></div><div className="gentle-note"><ShieldCheck size={20}/><div><strong>Clear roles. A calmer workspace.</strong><p>{owner ? 'You manage courses and team access. Moderators focus on the community.' : 'Your access is focused on community moderation. The owner manages courses and team access.'}</p></div></div></>;

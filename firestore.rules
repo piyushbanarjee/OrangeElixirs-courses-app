@@ -17,36 +17,12 @@ service cloud.firestore {
         data.displayName == request.auth.token.get('name', 'Active Student') &&
         data.photoURL == request.auth.token.get('picture', null);
     }
-    function participant() {
-      return signedIn() && exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
-        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.get('isBlockedIndefinitely', false) != true &&
-        (get(/databases/$(database)/documents/users/$(request.auth.uid)).data.get('blockedUntil', null) == null ||
-         get(/databases/$(database)/documents/users/$(request.auth.uid)).data.blockedUntil <= request.time.toMillis());
-    }
-    function author(data) {
-      return signedIn() && (data.get('authorUid', '') == request.auth.uid ||
-        (!('authorUid' in data) && data.get('authorEmail', '').lower() == request.auth.token.email.lower()));
-    }
-    function forumIdentity(data) {
-      return data.authorUid == request.auth.uid && data.authorEmail == request.auth.token.email.lower() &&
-        data.username == request.auth.token.get('name', 'Active Student') &&
-        data.photoURL == request.auth.token.get('picture', null);
-    }
-    function validText(value, max) { return value is string && value.size() > 0 && value.size() <= max; }
-    function ownLikeChange() {
-      let before = resource.data.likedBy;
-      let after = request.resource.data.likedBy;
-      let email = request.auth.token.email.lower();
-      return before is list && after is list && after.size() == after.toSet().size() &&
-        ((!(email in before) && after.toSet() == before.toSet().union([email].toSet()) && after.size() == before.size() + 1) ||
-         (email in before && after.toSet() == before.toSet().difference([email].toSet()) && after.size() == before.size() - 1));
-    }
-    // Only the role-checked server API may perform privileged writes.
-    // Legacy users.role/isAdmin fields have no authority.
     match /staff/{uid} { allow read, write: if false; }
     match /admin_audit/{id} { allow read, write: if false; }
     match /admin_media/{id} { allow read, write: if false; }
     match /processed_events/{id} { allow read, write: if false; }
+    match /rate_limits/{uid} { allow read, write: if false; }
+    match /sandbox_testers/{uid} { allow read, write: if false; }
     match /users/{uid} {
       allow read: if self(uid);
       allow create: if self(uid) && googleIdentity(request.resource.data) &&
@@ -57,11 +33,11 @@ service cloud.firestore {
       match /blocked_users/{targetUid} {
         allow read, delete: if self(uid);
         allow create, update: if self(uid) && targetUid != uid &&
-          request.resource.data.keys().hasOnly(['blocked']) && request.resource.data.blocked == true;
+          request.resource.data.keys().hasOnly(['blocked', 'username']) && request.resource.data.blocked == true &&
+          (!('username' in request.resource.data) || (request.resource.data.username is string && request.resource.data.username.size() <= 160));
       }
       match /user_progress/{courseId} {
         allow read: if self(uid);
-        // Progress writes require a current enrollment and are handled by the student API.
         allow write: if false;
       }
       match /notifications/{notificationId} {
@@ -71,39 +47,22 @@ service cloud.firestore {
       match /purchases/{purchaseId} { allow read: if self(uid); }
       match /enrollments/{courseId} { allow read: if self(uid); }
     }
-    // Raw course records contain private lesson URLs. Catalog and media use the student API.
     match /courses/{courseId} { allow read, write: if false; }
-    match /reports/{reportId} {
-      allow create: if participant() && request.resource.data.keys().hasOnly(['type', 'targetId', 'postId', 'reportedUserEmail', 'reportedUsername', 'content', 'reason', 'reportedBy', 'reporterUid', 'status', 'createdAt']) &&
-        request.resource.data.reporterUid == request.auth.uid && request.resource.data.reportedBy == request.auth.token.email.lower() &&
-        request.resource.data.status == 'open' && request.resource.data.type in ['post', 'reply'] &&
-        validText(request.resource.data.reason, 1500) && validText(request.resource.data.postId, 128) && validText(request.resource.data.targetId, 128);
-    }
+    match /reports/{reportId} { allow read, write: if false; }
     match /forum_posts/{postId} {
       allow read: if signedIn();
-      allow create: if participant() && forumIdentity(request.resource.data) &&
-        request.resource.data.keys().hasOnly(['authorUid', 'authorEmail', 'username', 'photoURL', 'time', 'title', 'preview', 'likes', 'likedBy', 'comments', 'createdAt']) &&
-        validText(request.resource.data.title, 160) && validText(request.resource.data.preview, 6000) &&
-        request.resource.data.likes == 0 && request.resource.data.likedBy == [] && request.resource.data.comments == 0;
-      allow update: if participant() && resource.data.get('deleted', false) != true && (
-        (author(resource.data) && resource.data.get('official', false) != true &&
-          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['title', 'preview', 'time']) &&
-          validText(request.resource.data.title, 160) && validText(request.resource.data.preview, 6000)) ||
-        (request.resource.data.diff(resource.data).affectedKeys().hasOnly(['likes', 'likedBy']) && ownLikeChange() && request.resource.data.likes == request.resource.data.likedBy.size())
-      );
-      allow delete: if author(resource.data) && resource.data.get('official', false) != true;
+      allow write: if false;
+      match /likes/{likeUid} {
+        allow read: if self(likeUid);
+        allow write: if false;
+      }
       match /comments/{commentId} {
         allow read: if signedIn();
-        allow create: if participant() && exists(/databases/$(database)/documents/forum_posts/$(postId)) &&
-          get(/databases/$(database)/documents/forum_posts/$(postId)).data.get('deleted', false) != true &&
-          forumIdentity(request.resource.data) && validText(request.resource.data.text, 6000) && request.resource.data.likedBy == [] &&
-          request.resource.data.keys().hasOnly(['authorUid', 'authorEmail', 'username', 'photoURL', 'text', 'likedBy', 'createdAt', 'parentId', 'replyToUsername']) &&
-          (!('parentId' in request.resource.data) || exists(/databases/$(database)/documents/forum_posts/$(postId)/comments/$(request.resource.data.parentId)));
-        allow update: if resource.data.get('deleted', false) != true && (
-          (author(resource.data) && resource.data.get('official', false) != true &&
-            request.resource.data.diff(resource.data).affectedKeys().hasOnly(['text', 'deleted']) && request.resource.data.text == '[deleted]' && request.resource.data.deleted == true) ||
-          (participant() && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['likedBy']) && ownLikeChange())
-        );
+        allow write: if false;
+        match /likes/{likeUid} {
+          allow read: if self(likeUid);
+          allow write: if false;
+        }
       }
     }
   }

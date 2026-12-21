@@ -17,9 +17,17 @@ export function createDemoApi() {
     const body = options.body ? JSON.parse(options.body) : {}; const method = options.method || 'GET';
     if (clean === '/session') return { uid: 'sample-owner', role: 'owner', email: 'owner@example.com', media: { pdf: false, video: false } };
     if (clean === '/overview') return { users: data.users.length, courses: data.courses.length, reports: data.reports.length };
-    if (clean.startsWith('/media')) throw new Error('File uploads require the connected Bunny.net backend. Sample changes stay in this browser session.');
+    if (clean.startsWith('/media')) throw new Error('File uploads require the connected Firebase Storage backend. Sample changes stay in this browser session.');
     if (method === 'GET' && parts[0] === 'forum' && parts.length === 2) return structuredClone(data.forum.find(p => p.id === parts[1]) || {});
-    if (method === 'GET') return { items: structuredClone(parts[2] === 'comments' ? data.comments : data[parts[0]] || []), next: null };
+    if (method === 'GET') {
+      const qs = new URLSearchParams(path.split('?')[1] || '');
+      const q = (qs.get('q') || '').trim().toLowerCase();
+      const status = qs.get('status') || '';
+      let list = structuredClone(parts[2] === 'comments' ? data.comments : data[parts[0]] || []);
+      if (status) list = list.filter(item => (item.status || 'open') === status);
+      if (q) list = list.filter(item => JSON.stringify(item).toLowerCase().includes(q));
+      return { items: list, next: null };
+    }
     if (parts[0] === 'courses') {
       if (method === 'POST') data.courses.push({ ...body, id: crypto.randomUUID(), revision: 1 });
       else { const index = data.courses.findIndex(c => c.id === parts[1]); if (method === 'DELETE') data.courses[index].status = 'archived'; else data.courses[index] = { ...data.courses[index], ...body, revision: data.courses[index].revision + 1 }; }

@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { testerEmail, testerGrantRef } from './tester-grants.mjs';
 import { AppError, requireValue, text, id, courseInput, moderatorAction, assertRole } from './domain.mjs';
 
-export function createApi({ db, auth, bunny, allowedOrigins = [], chapterCourseId, logger = console }) {
+export function createApi({ db, auth, storage, allowedOrigins = [], chapterCourseId, logger = console }) {
   const app = express();
   app.disable('x-powered-by');
   app.use((req, res, next) => {
@@ -56,7 +56,7 @@ export function createApi({ db, auth, bunny, allowedOrigins = [], chapterCourseI
     return { items: docs.map(d => ({ ...d.data(), id: d.id })), next: snapshot.size > 50 ? docs.at(-1).id : null };
   };
   app.get('/session', route(async (req, res) => res.json({ uid: req.actor.uid, email: req.actor.email, role: req.actor.role,
-    media: { pdf: bunny.configured, video: bunny.videoConfigured } })));
+    media: { pdf: Boolean(storage?.configured) } })));
   app.get('/tester-grants', route(async (req, res) => {
     assertRole(req.actor, true);
     res.json(await page('tester_grants', req.query.cursor));
@@ -94,6 +94,40 @@ export function createApi({ db, auth, bunny, allowedOrigins = [], chapterCourseI
         const course = await db.doc('courses/' + chapterCourseId).get();
         return res.json({ items: course.exists ? [{ ...course.data(), id: course.id }] : [], next: null });
       }
+      const q = typeof req.query.q === 'string' ? req.query.q.trim().toLowerCase() : '';
+      const status = typeof req.query.status === 'string' ? req.query.status.trim() : '';
+      if (name === 'users' && q) {
+        const byEmail = await db.collection('users')
+          .where('email', '>=', q)
+          .where('email', '<=', q + '\uf8ff')
+          .orderBy('email')
+          .limit(50)
+          .get();
+        const byId = await db.doc(`users/${q}`).get();
+        const seen = new Map(byEmail.docs.map(d => [d.id, { ...d.data(), id: d.id }]));
+        if (byId.exists) seen.set(byId.id, { ...byId.data(), id: byId.id });
+        if (seen.size === 0) {
+          const batch = await db.collection('users').limit(250).get();
+          for (const d of batch.docs) {
+            const data = d.data();
+            if (`${data.displayName || ''} ${data.email || ''}`.toLowerCase().includes(q)) {
+              seen.set(d.id, { ...data, id: d.id });
+              if (seen.size >= 50) break;
+            }
+          }
+        }
+        return res.json({ items: [...seen.values()], next: null });
+      }
+      if (name === 'reports' && (q || (status && ['open', 'resolved'].includes(status)))) {
+        let query = db.collection('reports');
+        if (status && ['open', 'resolved'].includes(status)) query = query.where('status', '==', status);
+        const snapshot = await query.orderBy('createdAt', 'desc').limit(q ? 250 : 50).get();
+        const items = snapshot.docs
+          .map(d => ({ ...d.data(), id: d.id }))
+          .filter(item => !q || `${item.reportedUsername || ''} ${item.reportedUserEmail || ''} ${item.reason || ''} ${item.content || ''}`.toLowerCase().includes(q))
+          .slice(0, 50);
+        return res.json({ items, next: null });
+      }
       res.json(await page(name, req.query.cursor));
     }));
   }
@@ -101,7 +135,7 @@ export function createApi({ db, auth, bunny, allowedOrigins = [], chapterCourseI
     if (!chapterCourseId) return courseInput(input);
     const data = courseInput({ ...input, pricePaise: 0, accessDays: input.accessDays ?? 30, playProductId: '' });
     if (data.status === 'published') {
-      requireValue(data.modules.every(chapter => bunny.ownsPdf(chapter.pdfUrl)), 'Upload a PDF for every chapter before publishing.');
+      requireValue(data.modules.every(chapter => storage.ownsPdf(chapter.pdfUrl)), 'Upload a PDF for every chapter before publishing.');
     }
     const plannedPricePaise = input.plannedPricePaise ?? null;
     requireValue(plannedPricePaise === null || (Number.isSafeInteger(plannedPricePaise) &&
@@ -193,7 +227,7 @@ export function createApi({ db, auth, bunny, allowedOrigins = [], chapterCourseI
     const title = text(req.body.title, 'Title', 160); const preview = text(req.body.text, 'Post', 6000);
     await commit(req.actor, false, 'forum.official-post', ref.id, async tx => {
       tx.create(ref, { title, preview, username: 'Orange Elixirs', photoURL: null, official: true, authorUid: req.actor.uid,
-        authorEmail: req.actor.email.toLowerCase(), likes: 0, likedBy: [], comments: 0, createdAt: new Date().toISOString() });
+        likes: 0, comments: 0, deleted: false, createdAt: new Date().toISOString() });
     });
     res.status(201).json({ id: ref.id });
   }));
@@ -205,7 +239,7 @@ export function createApi({ db, auth, bunny, allowedOrigins = [], chapterCourseI
       let parent;
       if (parentId) { parent = await tx.get(db.doc(`forum_posts/${postId}/comments/${parentId}`)); requireValue(parent.exists, 'Parent reply not found.', 404); }
       tx.create(db.collection(`forum_posts/${postId}/comments`).doc(), { text: body, username: 'Orange Elixirs', official: true,
-        authorUid: req.actor.uid, authorEmail: req.actor.email.toLowerCase(), photoURL: null, likedBy: [], createdAt: new Date().toISOString(),
+        authorUid: req.actor.uid, photoURL: null, likes: 0, deleted: false, createdAt: new Date().toISOString(),
         ...(parentId ? { parentId, replyToUsername: parent.data().username } : {}) });
     });
     res.json({ ok: true });
@@ -215,8 +249,15 @@ export function createApi({ db, auth, bunny, allowedOrigins = [], chapterCourseI
     const reason = text(req.body.reason, 'Removal reason', 1500);
     const path = commentId ? `forum_posts/${postId}/comments/${commentId}` : `forum_posts/${postId}`;
     await commit(req.actor, false, 'content.remove', path, async tx => {
-      const ref = db.doc(path); const target = await tx.get(ref); requireValue(target.exists, 'Content not found.', 404);
+      const ref = db.doc(path);
+      const postRef = db.doc(`forum_posts/${postId}`);
+      const target = await tx.get(ref); requireValue(target.exists, 'Content not found.', 404);
+      const post = commentId ? await tx.get(postRef) : null;
+      const wasDeleted = target.data().deleted === true;
       tx.update(ref, { deleted: true, ...(commentId ? { text: '[removed by moderator]' } : { title: '[removed by moderator]', preview: '' }), moderatedAt: new Date().toISOString() });
+      if (commentId && !wasDeleted && post?.exists) {
+        tx.update(postRef, { comments: Math.max(0, (post.data().comments || 0) - 1) });
+      }
       const uid = target.data().authorUid;
       if (uid && uid !== req.actor.uid) tx.create(db.collection(`users/${uid}/notifications`).doc(), { type: 'moderation', read: false,
         message: `Your ${commentId ? 'reply' : 'post'} was removed: ${reason}`, createdAt: new Date().toISOString() });
@@ -231,20 +272,7 @@ export function createApi({ db, auth, bunny, allowedOrigins = [], chapterCourseI
     });
     res.json({ ok: true });
   }));
-  app.post('/media/video', route(async (req, res) => {
-    assertRole(req.actor, true); requireValue(bunny.videoConfigured, 'Video uploads are unavailable.', 404); const video = await bunny.createVideo(req.body.title);
-    await db.doc(`admin_media/${video.videoId}`).set({ kind: 'video', createdBy: req.actor.uid, createdAt: new Date().toISOString() });
-    res.status(201).json(video);
-  }));
-  app.get('/media/video/:id', route(async (req, res) => {
-    assertRole(req.actor, true);
-    requireValue(bunny.videoConfigured, 'Video uploads are unavailable.', 404);
-    const videoId = id(req.params.id);
-    const media = await db.doc(`admin_media/${videoId}`).get();
-    requireValue(media.exists && media.data().kind === 'video', 'This video is not managed by this workspace.', 404);
-    res.json(await bunny.videoStatus(videoId));
-  }));
-  app.post('/media/pdf', route(async (req, res) => { assertRole(req.actor, true); res.status(201).json(await bunny.uploadPdf(req.body.base64)); }));
+  app.post('/media/pdf', route(async (req, res) => { assertRole(req.actor, true); res.status(201).json(await storage.uploadPdf(req.body.base64)); }));
   app.use((req, res) => res.status(404).json({ error: 'This operation does not exist.' }));
   app.use((error, req, res, next) => {
     const status = error.status || (error.type === 'entity.too.large' ? 413 : 500);

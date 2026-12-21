@@ -40,7 +40,6 @@ export function courseInput(input) {
       id: moduleId, title: text(module.title, 'Lesson title', 160),
       duration: text(module.duration || '', 'Lesson duration', 40, false),
       videoUrl: url(module.videoUrl, 'Video URL'), pdfUrl: url(module.pdfUrl, 'PDF URL'),
-      ...(module.bunnyVideoId ? { bunnyVideoId: id(module.bunnyVideoId) } : {}),
     };
   });
   if (input.status === 'published') {
@@ -62,4 +61,10 @@ export function moderatorAction(input, now = Date.now()) {
 export function assertRole(staff, ownerOnly = false) {
   requireValue(staff && ['owner', 'admin'].includes(staff.role) && staff.active !== false, 'This account has no portal access.', 403);
   requireValue(!ownerOnly || staff.role === 'owner', 'Only the owner can perform this action.', 403);
+}
+
+const BANNED_WORDS = ['bitch', 'fuck', 'sex', 'pimp', 'whore', 'bdsm', 'porn', 'pornography', 'piss', 'ass', 'shit', 'rape', 'chutiya', 'chod', 'chud', 'gaand', 'bhosdi', 'kutta', 'randi'];
+
+export function isBannedText(value) {
+  return typeof value === 'string' && value.toLowerCase().split(/[^a-z]+/).some(word => BANNED_WORDS.includes(word));
 }

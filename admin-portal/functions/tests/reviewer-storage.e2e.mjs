@@ -81,7 +81,7 @@ test('reviewer signs in and retrieves the owner-uploaded PDF from the emulator',
       uid: 'owner', email: 'owner@example.test', email_verified: true, firebase: { sign_in_provider: 'google.com' },
     }) };
     await db.doc('staff/owner').set({ role: 'owner', active: true });
-    const admin = createApi({ db, auth: ownerAuth, bunny: storage, chapterCourseId: courseId });
+    const admin = createApi({ db, auth: ownerAuth, storage, chapterCourseId: courseId });
     const upload = await request(admin).post('/media/pdf').set('Authorization', 'Bearer fixture-owner')
       .send({ base64: pdf.toString('base64') }).expect(201);
     const pdfUrl = upload.body.pdfUrl;

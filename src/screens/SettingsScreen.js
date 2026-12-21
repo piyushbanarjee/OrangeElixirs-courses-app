@@ -32,8 +32,11 @@ export function AccountSettingsScreen({ navigation }) {
       const user = auth.currentUser;
       if (!user) throw new Error('Sign in again to continue.');
       const hasGoogle = user.providerData.some(provider => provider.providerId === 'google.com');
-      await confirmAccountIdentity(!hasGoogle);
-      const { deleteAfter } = await studentApi('/account/deletion-request', { confirm: true });
+      const { authorizationCode } = await confirmAccountIdentity(!hasGoogle);
+      const { deleteAfter } = await studentApi('/account/deletion-request', {
+        confirm: true,
+        ...(authorizationCode ? { appleAuthorizationCode: authorizationCode } : {}),
+      });
       Alert.alert('Deletion scheduled', 'Your account is scheduled for deletion on ' +
         new Date(deleteAfter).toLocaleString() + '. Sign back in before then to cancel.',
         [{ text: 'Sign out', onPress: () => leaveAccount(navigation).catch(e => setError(e.message)) }],
@@ -86,6 +89,8 @@ export default function SettingsScreen({ navigation }) {
     </View>
     <View style={studioStyles.card}>
       <Text accessibilityRole="header" style={studioStyles.label}>Account and privacy</Text>
+      <StudioButton title="Blocked users" secondary onPress={() => navigation.navigate('BlockedUsers')}/>
+      <StudioButton title="Legal & policies" secondary onPress={() => navigation.navigate('Legal')}/>
       {!reviewer && <StudioButton title="Account options" secondary onPress={() => navigation.navigate('AccountSettings')}/>}
       <StudioButton title="Sign out" secondary onPress={() => leaveAccount(navigation)
         .catch(e => Alert.alert('Could not sign out', e.message))}/>

@@ -13,7 +13,9 @@ export function useLessonMedia(courseId, moduleId, kind = 'video', enabled = tru
         const result = await studentApi(`/courses/${encodeURIComponent(courseId)}/modules/${encodeURIComponent(moduleId)}/media?kind=${kind}`);
         if (!active) return;
         setMedia({ ...result, moduleId, courseId, kind }); setError('');
-        timer = setTimeout(() => load(true), Math.max(1000, (result.expiresInSeconds - 30) * 1000));
+        if (kind !== 'pdf') {
+          timer = setTimeout(() => load(true), Math.max(1000, (result.expiresInSeconds - 30) * 1000));
+        }
       } catch (e) { if (active) { setMedia(null); setError(e.message); } }
       finally { if (active) setLoading(false); }
     };

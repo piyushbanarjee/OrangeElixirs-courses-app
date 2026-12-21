@@ -4,8 +4,7 @@ import { useIsFocused } from '@react-navigation/native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import * as ScreenCapture from 'expo-screen-capture';
 import Pdf from 'react-native-pdf';
-import { File, Paths } from 'expo-file-system';
-import { randomUUID } from 'expo-crypto';
+import { auth } from '../config/firebase';
 import { useLessonMedia } from '../hooks/useLessonMedia';
 import { studentApi } from '../services/studentApi';
 import { colors } from '../theme/colors';
@@ -16,59 +15,24 @@ export default function PdfViewerScreen({ route }) {
   const focused = useIsFocused();
   const captureKey = useId();
   const activation = useRef(0);
-  const android = Platform.OS === 'android';
+  const ios = Platform.OS === 'ios';
   const [protectedScreen, setProtectedScreen] = useState(false);
   const [protectionError, setProtectionError] = useState('');
   const [viewerError, setViewerError] = useState('');
-  const [downloadError, setDownloadError] = useState('');
-  const [localUri, setLocalUri] = useState(null);
+  const [accessError, setAccessError] = useState('');
   const [readStatus, setReadStatus] = useState(completed ? 'Marked as read' : '');
   const [position, setPosition] = useState(null);
   const { media, error, retry } = useLessonMedia(courseId, moduleId, 'pdf', focused);
-  const pdfUrl = media?.pdfUrl;
-  const source = useMemo(() => ({ uri: localUri, cache: false }), [localUri]);
+  const source = useMemo(() => ({ uri: media?.pdfUrl, cache: false }), [media?.pdfUrl]);
+  const watermarkText = auth.currentUser?.email || auth.currentUser?.uid || '';
 
   useEffect(() => {
-    setLocalUri(null);
-    setDownloadError('');
-    if (!focused || !pdfUrl || (android && !protectedScreen)) return;
-
-    let active = true;
-    const destination = new File(Paths.cache, `chapter-${randomUUID()}.pdf`);
-    const removeFile = () => {
-      try { if (destination.exists) destination.delete(); } catch { /* Cache may already be gone. */ }
-    };
-    const download = async () => {
-      try {
-        await File.downloadFileAsync(pdfUrl, destination);
-        if (!active) { removeFile(); return; }
-        if (destination.size < 5) throw new Error('Invalid PDF');
-        const handle = destination.open();
-        try {
-          const header = handle.readBytes(5);
-          if (![37, 80, 68, 70, 45].every((byte, index) => header[index] === byte)) {
-            throw new Error('Invalid PDF');
-          }
-        } finally { handle.close(); }
-        setLocalUri(destination.uri);
-      } catch (downloadFailure) {
-        removeFile();
-        if (!active) return;
-        const status = String(downloadFailure?.message || '').match(/\b(401|403|404|5\d\d)\b/)?.[1];
-        setDownloadError(status
-          ? `Could not download this chapter (HTTP ${status}). Please retry.`
-          : 'Could not download this chapter. Check your connection and retry.');
-      }
-    };
-    download();
-    return () => { active = false; removeFile(); };
-  }, [focused, pdfUrl, android, protectedScreen]);
-
-  useEffect(() => {
-    if (!android || !focused) return;
+    if (!focused) return;
     let active = true;
     const key = captureKey + ++activation.current;
-    const protection = ScreenCapture.preventScreenCaptureAsync(key);
+    const tasks = [ScreenCapture.preventScreenCaptureAsync(key)];
+    if (ios) tasks.push(ScreenCapture.enableAppSwitcherProtectionAsync(0.8));
+    const protection = Promise.all(tasks);
     protection.then(() => {
       if (active) setProtectedScreen(true);
     }).catch(() => {
@@ -78,22 +42,45 @@ export default function PdfViewerScreen({ route }) {
       active = false;
       setProtectedScreen(false);
       setProtectionError('');
-      protection.then(() => ScreenCapture.allowScreenCaptureAsync(key)).catch(() => {});
+      protection
+        .then(() => Promise.all([
+          ScreenCapture.allowScreenCaptureAsync(key),
+          ios ? ScreenCapture.disableAppSwitcherProtectionAsync() : Promise.resolve(),
+        ]))
+        .catch(() => {});
     };
-  }, [android, focused, captureKey]);
+  }, [ios, focused, captureKey]);
+
+  useEffect(() => {
+    if (!focused || !courseId || !media?.pdfUrl) return;
+    let active = true;
+    const timer = setInterval(async () => {
+      try {
+        const result = await studentApi('/courses/' + encodeURIComponent(courseId));
+        if (active && result?.course?.access?.state !== 'active') {
+          setAccessError('Your course access has expired.');
+        }
+      } catch (e) {
+        if (active && (e.status === 401 || e.status === 403)) {
+          setAccessError(e.message || 'Your course access has expired.');
+        }
+      }
+    }, 60000);
+    return () => { active = false; clearInterval(timer); };
+  }, [focused, courseId, media?.pdfUrl]);
 
   if (!focused) return null;
 
-  const message = protectionError || error || downloadError || viewerError;
+  const message = protectionError || accessError || error || viewerError;
   if (message) {
     return <View style={styles.center}>
       <Text style={styles.message}>{message}</Text>
-      {!protectionError && <TouchableOpacity onPress={() => { setPosition(null); setViewerError(''); setDownloadError(''); retry(); }}>
+      {!protectionError && !accessError && <TouchableOpacity accessibilityRole="button" onPress={() => { setPosition(null); setViewerError(''); setAccessError(''); retry(); }}>
         <Text style={styles.retry}>Retry chapter</Text>
       </TouchableOpacity>}
     </View>;
   }
-  if (!source.uri || (android && !protectedScreen)) {
+  if (!source.uri || !protectedScreen) {
     return <View style={styles.center}><ActivityIndicator color={colors.primary}/><Text style={styles.message}>Opening chapter…</Text></View>;
   }
   const markRead = async () => {
@@ -105,8 +92,8 @@ export default function PdfViewerScreen({ route }) {
       setReadStatus('Could not save. Try again.');
     }
   };
-  const handlePdfError = error => {
-    const detail = typeof error === 'string' ? error : error?.message;
+  const handlePdfError = err => {
+    const detail = typeof err === 'string' ? err : err?.message;
     const safeDetail = typeof detail === 'string'
       ? detail.replace(/https?:\/\/\S+/g, 'PDF link').slice(0, 120)
       : '';
@@ -115,29 +102,39 @@ export default function PdfViewerScreen({ route }) {
       : 'Could not open this chapter. Check your connection and try again.');
   };
   return <View style={styles.reader}>
-    <Pdf source={source} style={styles.document} trustAllCerts={false} maxScale={5}
-      onLoadComplete={total => setPosition({ page: 1, total })}
-      onPageChanged={(page, total) => setPosition({ page, total })}
-      onError={handlePdfError}/>
+    <View style={styles.documentWrap}>
+      <Pdf source={source} style={styles.document} trustAllCerts={false} maxScale={5}
+        onLoadComplete={total => setPosition({ page: 1, total })}
+        onPageChanged={(page, total) => setPosition({ page, total })}
+        onError={handlePdfError}/>
+      {!!watermarkText && <View pointerEvents="none" style={styles.watermarkLayer}>
+        <Text numberOfLines={1} style={styles.watermarkText}>{watermarkText}</Text>
+      </View>}
+    </View>
     <SafeAreaView edges={['bottom', 'left', 'right']} style={styles.footer}>
       <View style={styles.controls}>
         <Text style={styles.page}>{position ? `Page ${position.page} of ${position.total}` : 'Loading pages…'}</Text>
-        <TouchableOpacity accessibilityRole="button" style={styles.readButton} onPress={markRead}
+        <TouchableOpacity accessibilityRole="button" accessibilityLabel={readStatus || 'Mark as read'} style={styles.readButton} onPress={markRead}
           disabled={!position || readStatus === 'Saving…' || readStatus === 'Marked as read'}>
           <Text style={styles.retry}>{readStatus || 'Mark as read'}</Text>
         </TouchableOpacity>
       </View>
+      <Text style={styles.notice}>Licensed for personal study only. Screenshots and redistribution are disabled where supported.</Text>
     </SafeAreaView>
   </View>;
 }
 
 const styles = StyleSheet.create({
   reader: { flex: 1, backgroundColor: colors.background },
+  documentWrap: { flex: 1 },
   document: { flex: 1, backgroundColor: '#EEE5DE' },
+  watermarkLayer: { ...StyleSheet.absoluteFillObject, justifyContent: 'center', alignItems: 'center', opacity: 0.08 },
+  watermarkText: { color: colors.textDark, fontSize: 16, fontWeight: '700', transform: [{ rotate: '-24deg' }] },
   footer: { backgroundColor: colors.background, borderTopWidth: StyleSheet.hairlineWidth, borderColor: studio.line },
   controls: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 16 },
   page: { color: studio.muted, fontSize: 13, paddingVertical: 8 },
   readButton: { justifyContent: 'center', minHeight: 46, paddingHorizontal: 10, paddingVertical: 8 },
+  notice: { color: studio.muted, fontSize: 11, paddingHorizontal: 16, paddingBottom: 8 },
   center: { flex: 1, backgroundColor: colors.background, padding: 24, alignItems: 'center', justifyContent: 'center', gap: 16 },
   message: { color: colors.textDark, textAlign: 'center' },
   retry: { color: studio.orange, fontWeight: '600' },

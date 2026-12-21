@@ -131,6 +131,8 @@ export default function PinSetupScreen({ navigation }) {
                 return (
                   <TouchableOpacity
                     key={colIndex}
+                    accessibilityRole="button"
+                    accessibilityLabel="Delete last digit"
                     style={styles.key}
                     onPress={handleDelete}
                   >
@@ -141,6 +143,8 @@ export default function PinSetupScreen({ navigation }) {
               return (
                 <TouchableOpacity
                   key={colIndex}
+                  accessibilityRole="button"
+                  accessibilityLabel={`PIN digit ${num}`}
                   style={styles.key}
                   onPress={() => handleNumberPress(num)}
                 >

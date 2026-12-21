@@ -13,7 +13,7 @@ describe('Student learning service', { skip: !process.env.FIRESTORE_EMULATOR_HOS
   let clock = Date.parse('2026-11-01T00:00:00Z');
   const as = (method, path, uid = 'alice') => request(app)[method](path).set('Authorization', `Bearer ${uid}`);
   const course = (pricePaise = 200000) => ({ title: 'Markets', category: 'FOUNDATION', description: 'Learn investing', pricePaise, accessDays: 22, status: 'published',
-    modules: [{ id: 'lesson', title: 'First lesson', videoUrl: 'https://media.b-cdn.net/video.mp4', pdfUrl: 'https://media.b-cdn.net/notes.pdf' }] });
+    modules: [{ id: 'lesson', title: 'First lesson', videoUrl: 'https://storage.example.com/video.mp4', pdfUrl: 'https://storage.example.com/notes.pdf' }] });
   const enroll = (uid = 'alice', status = 'active', expiry = clock + 86400000) => db.doc(`users/${uid}/enrollments/course`).set({ status, courseId: 'course', expiresAt: new Date(expiry).toISOString(), accessDays: 22, pricePaise: 200000 });
   before(() => {
     instance = initializeApp({ projectId: 'demo-orangeelixers' }, 'student-tests'); db = getFirestore(instance);
@@ -212,5 +212,56 @@ describe('Student learning service', { skip: !process.env.FIRESTORE_EMULATOR_HOS
     const response = await as('get', '/purchases').expect(200); assert.equal(response.body.items.length, 1);
     assert.equal(response.body.items[0].courseTitle, 'Original title'); assert.equal(JSON.stringify(response.body).includes('private-token'), false);
     const other = await as('get', '/purchases', 'bob').expect(200); assert.equal(other.body.items.length, 0);
+  });
+
+  test('forum writes run server-side without emails, enforce whole-word moderation, rate limits, and soft delete', async () => {
+    await db.doc('users/alice').set({ email: 'alice@example.com', displayName: 'Alice' });
+    await db.doc('users/bob').set({ email: 'bob@example.com', displayName: 'Bob' });
+    await as('post', '/forum/posts').send({ title: 'What the fuck', body: 'Bad' }).expect(400);
+    const created = await as('post', '/forum/posts').send({ title: 'Sensex asset class', body: 'Passive index funds' }).expect(201);
+    const postId = created.body.id;
+    const saved = (await db.doc('forum_posts/' + postId).get()).data();
+    assert.equal(saved.authorUid, 'alice');
+    assert.equal(saved.authorEmail, undefined);
+    assert.equal(saved.likedBy, undefined);
+
+    const liked = await as('post', `/forum/posts/${postId}/like`, 'bob').send({}).expect(200);
+    assert.equal(liked.body.liked, true);
+    assert.equal(liked.body.likes, 1);
+    assert.equal((await db.doc(`forum_posts/${postId}/likes/bob`).get()).exists, true);
+
+    const commentRes = await as('post', `/forum/posts/${postId}/comments`, 'bob').send({ text: 'Great Sensex question' }).expect(201);
+    const commentId = commentRes.body.id;
+    await as('post', `/forum/posts/${postId}/comments`, 'alice').send({ text: 'Thanks', parentId: commentId }).expect(201);
+    const replies = (await db.collection(`forum_posts/${postId}/comments`).get()).docs.map(d => d.data());
+    assert.ok(replies.some(r => r.replyToUsername === 'Bob' && r.authorEmail === undefined));
+
+    const reportRes = await as('post', '/reports', 'bob').send({ type: 'post', postId, targetId: postId, reason: 'Off topic' }).expect(201);
+    const reportData = (await db.doc('reports/' + reportRes.body.id).get()).data();
+    assert.equal(reportData.content, 'Sensex asset class: Passive index funds');
+    assert.equal(reportData.reportedUsername, 'Alice');
+
+    for (let i = 0; i < 4; i++) await as('post', '/forum/posts').send({ title: 'Post ' + i, body: 'Body' }).expect(201);
+    await as('post', '/forum/posts').send({ title: 'Post 6', body: 'Rate limited' }).expect(429);
+
+    await as('delete', `/forum/posts/${postId}`).expect(200);
+    assert.equal((await db.doc('forum_posts/' + postId).get()).data().deleted, true);
+  });
+
+  test('account deletion purges Firestore data and tester grants even when Auth user is already missing', async () => {
+    const auth = {
+      verifyIdToken: async () => ({ uid: 'ghost', email_verified: true, auth_time: clock / 1000, firebase: { sign_in_provider: 'google.com' } }),
+      getUser: async () => { const err = new Error('not found'); err.code = 'auth/user-not-found'; throw err; },
+      deleteUser: async () => { throw new Error('should not be called'); },
+    };
+    const grant = testerGrantRef(db, 'ghost@example.com');
+    await grant.set({ email: 'ghost@example.com', courseId: 'course', expiresAtMs: clock + 100000 });
+    await db.doc('users/ghost').set({ email: 'ghost@example.com' });
+    await db.doc('forum_posts/ghost-post').set({ authorUid: 'ghost', title: 'Hello', likedBy: [], likes: 0 });
+    await db.doc('account_deletions/ghost').set({ status: 'pending', deleteAfterMs: clock - 1 });
+    await processDueAccountDeletions({ db, auth, now: () => clock });
+    assert.equal((await db.doc('users/ghost').get()).exists, false);
+    assert.equal((await grant.get()).exists, false);
+    assert.equal((await db.doc('forum_posts/ghost-post').get()).data().deleted, true);
   });
 });

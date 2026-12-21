@@ -1,6 +1,6 @@
 import { auth, app } from '../config/firebase';
 
-export async function studentApi(path, body) {
+export async function studentApiRequest(path, method = 'GET', body) {
   const user = auth.currentUser;
   if (!user) throw new Error('Please sign in again.');
   const base = process.env.EXPO_PUBLIC_STUDENT_API_URL || `https://asia-south1-${app.options.projectId}.cloudfunctions.net/studentApi`;
@@ -9,7 +9,7 @@ export async function studentApi(path, body) {
   try {
     const token = await user.getIdToken();
     const response = await fetch(`${base.replace(/\/$/, '')}${path}`, {
-      method: body === undefined ? 'GET' : 'POST',
+      method,
       headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
       ...(body !== undefined ? { body: JSON.stringify(body) } : {}), signal: controller.signal,
     });
@@ -26,4 +26,8 @@ export async function studentApi(path, body) {
     if (error.name === 'AbortError') throw new Error('The request took too long. Please check your connection and retry.');
     throw error;
   } finally { clearTimeout(timer); }
+}
+
+export function studentApi(path, body) {
+  return studentApiRequest(path, body === undefined ? 'GET' : 'POST', body);
 }

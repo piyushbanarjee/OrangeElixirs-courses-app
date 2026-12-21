@@ -6,17 +6,15 @@ The user created `orange-elixirs` and supplied its web app and Android configura
 
 ## Agreed direction
 
-Android student app with the finalized orange/white interface. Google identity cannot be edited inside the app. Individual courses replace a recurring subscription: start with three courses, allow more, and configure each course's price/access days. New prices/durations must not rewrite an existing enrollment. Owner and moderators administer the platform through a separate responsive website. Bunny.net remains the media provider. Certificates and completion badges are optional future scope.
+Android student app with the finalized orange/white interface. Google and Apple identities cannot be edited inside the app. Owner and moderators administer the platform through a separate responsive website. Firebase Storage hosts private chapter PDFs. Certificates and completion badges are optional future scope.
 
 ## Completed in source
 
-- Student course-access milestone: course details, My learning, remaining access, purchase history, server-checked enrollment/media/progress, sanitized catalog metadata and expiring Bunny delivery URLs. See [APP_ACCESS_SETUP.md](APP_ACCESS_SETUP.md) for rollout and limitations. Paid checkout is deliberately unavailable until Play verification is implemented.
+- Student course-access milestone: course details, remaining access, purchase history, server-checked media/progress, sanitized catalog metadata and short-lived signed Firebase Storage PDF URLs. See [APP_ACCESS_SETUP.md](APP_ACCESS_SETUP.md) for rollout and limitations.
 
 - Removed mobile admin dashboard, course manager, admin sign-in route, profile admin entry, hidden self-promotion, mobile uploads and moderator-only forum actions.
 - Added `admin-portal/`, an independent React/Vite project and a Firebase server backend. See its README for capabilities and setup.
 - Privileged server operations use a separate `staff` registry, verified Google tokens and fresh role checks. Legacy user flags have no authority. Owner and moderator permissions are separate. Mutations are recorded in an audit log.
-- Replaced permissive Firestore rules; students cannot grant themselves privileges, clear bans, create notifications, spoof official identity, edit other profiles or manage courses.
-- Moved Bunny secrets out of the mobile environment into ignored server-only local files. Stopped tracking `.env`. Old Git history/build credentials still require rotation.
 - Centralized Google configuration. Account-specific salted PIN hashes are held in SecureStore, with a persistent five-attempt/60-second lockout and no fallback PIN. Existing installations create a new PIN once. Changing a PIN requires verification or fresh Google sign-in.
 - Added a notification inbox using the existing bell/Profile entry, official community identity display, server comment counts and retry-safe reply notifications. Existing student styling and keyboard-height architecture are preserved.
 
@@ -26,7 +24,7 @@ Private interface preview: [Orange Elixers Studio](https://orange-elixers-studio
 
 Verification: 50 automated tests passed (22 unit and 28 Firebase integration checks), the portal production build passed, and the updated Android bundle export passed. Browser checks from the admin extraction covered course drafts, official replies, report resolution and a 390px phone layout. The new native student screens still need real-device verification. See `admin-portal/VERIFICATION.md` for limits and dependency advisories.
 
-Firebase CLI is not signed in. The owner has not been provisioned. Production rules/functions/hosting have not been deployed. Bunny Stream library credentials are not configured. A private sample preview can demonstrate the portal, but it is not evidence of a connected production deployment.
+Firebase CLI is not signed in. The owner has not been provisioned. Production rules/functions/hosting have not been deployed. A private sample preview can demonstrate the portal, but it is not evidence of a connected production deployment.
 
 Use the setup instructions to authorize Firebase, initialize the intended owner, enable the required hosting services, supply server secrets, and verify real uploads/login. Do not publish paid courses until the payment/access milestone below is complete.
 

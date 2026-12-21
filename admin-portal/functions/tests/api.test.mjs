@@ -16,8 +16,8 @@ describe('Admin API authorization and transactions', { skip: !process.env.FIREST
       if (token === 'expired') throw new Error('expired');
       return { uid: token, email: `${token}@example.com`, email_verified: true, firebase: { sign_in_provider: 'google.com' } };
     }, getUserByEmail: async email => ({ uid: email.split('@')[0], email, displayName: 'Moderator' }) };
-    const bunny = { configured: true, videoConfigured: true, createVideo: async () => ({ videoId: 'video-1' }), videoStatus: async () => ({ status: 4 }), uploadPdf: async () => ({ pdfUrl: 'https://notes.example.com/note.pdf' }) };
-    app = createApi({ db, auth, bunny, allowedOrigins: ['https://admin.example.com'], logger: { error: () => {} } });
+    const storage = { configured: true, ownsPdf: () => true, uploadPdf: async () => ({ pdfUrl: 'https://notes.example.com/note.pdf' }) };
+    app = createApi({ db, auth, storage, allowedOrigins: ['https://admin.example.com'], logger: { error: () => {} } });
   });
   after(async () => { await deleteApp(instance); });
   beforeEach(async () => {
@@ -41,7 +41,7 @@ describe('Admin API authorization and transactions', { skip: !process.env.FIREST
   test('moderator can read and moderate but cannot publish, upload, or manage staff', async () => {
     await as('get', '/reports', 'mod').expect(200);
     await as('post', '/courses', 'mod').send(draft()).expect(403);
-    await as('post', '/media/video', 'mod').send({ title: 'Video' }).expect(403);
+    await as('post', '/media/pdf', 'mod').send({ base64: '' }).expect(403);
     await as('post', '/staff', 'mod').send({ email: 'someone@example.com' }).expect(403);
     await as('get', '/admin_audit', 'mod').expect(403);
     await as('post', '/users/student/moderate', 'mod').send({ action: 'suspend', days: 7, reason: 'Repeated abuse' }).expect(200);

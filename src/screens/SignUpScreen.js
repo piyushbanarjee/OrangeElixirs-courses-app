@@ -15,7 +15,7 @@ import { AntDesign } from '@expo/vector-icons';
 import { signInWithCredential, GoogleAuthProvider, signOut } from 'firebase/auth';
 import { doc, setDoc, getDoc } from 'firebase/firestore';
 import { AppleAuthenticationButton, AppleAuthenticationButtonType, AppleAuthenticationButtonStyle } from 'expo-apple-authentication';
-import { appleCredential } from '../services/accountIdentity';
+import { applyAppleDisplayName, appleCredential } from '../services/accountIdentity';
 import { studentApi } from '../services/studentApi';
 import { auth, db } from '../config/firebase';
 import { StudioScreen, studioStyles, studio } from '../components/StudioScreen';
@@ -47,8 +47,10 @@ export default function SignUpScreen({ navigation }) {
     try {
       lockSession();
       let credential;
-      if (apple) credential = await appleCredential();
-      else {
+      let appleDisplayName = null;
+      if (apple) {
+        ({ credential, displayName: appleDisplayName } = await appleCredential());
+      } else {
       configureGoogleSignIn();
       if (Platform.OS === 'android') await GoogleSignin.hasPlayServices({ showPlayServicesUpdateDialog: true });
       await GoogleSignin.signOut().catch(() => {}); // Force account picker every time
@@ -66,6 +68,7 @@ export default function SignUpScreen({ navigation }) {
       }
       const userCredential = await signInWithCredential(auth, credential);
       const user = userCredential.user;
+      if (apple) await applyAppleDisplayName(user, appleDisplayName);
       try {
         const result = await studentApi('/account/session', {});
         if (result.deletionCancelled) Alert.alert('Deletion canceled', 'Your account is active again.');
@@ -139,6 +142,10 @@ export default function SignUpScreen({ navigation }) {
     <Pressable accessibilityRole="button" disabled={loading}
       onPress={() => navigation.navigate('ReviewerSignIn')} style={styles.helpLink}>
       <Text style={styles.helpLabel}>Help with sign-in</Text>
+    </Pressable>
+    <Pressable accessibilityRole="button" disabled={loading}
+      onPress={() => navigation.navigate('Legal')} style={styles.helpLink}>
+      <Text style={styles.helpLabel}>Privacy policy, terms & disclaimer</Text>
     </Pressable>
   </StudioScreen>;
 }

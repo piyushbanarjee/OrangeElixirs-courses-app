@@ -1,151 +1,138 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import {
-  View,
-  Text,
-  StyleSheet,
-  FlatList,
-  TouchableOpacity,
-  TextInput,
-  Modal,
-  Image,
-  Alert,
-  Platform,
   ActivityIndicator,
+  Alert,
+  FlatList,
+  Image,
   Keyboard,
+  Platform,
+  StyleSheet,
+  Text,
+  TextInput,
+  TouchableOpacity,
+  View,
 } from 'react-native';
-import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
+import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
-import { 
-  collection, 
-  addDoc, 
-  query, 
-  orderBy, 
-  doc, 
-  updateDoc,
-  setDoc,
-  deleteDoc, 
-  increment,
+import {
+  collection,
+  doc,
+  getDoc,
+  getDocs,
+  limit,
   onSnapshot,
-  arrayUnion,
-  arrayRemove
+  orderBy,
+  query,
+  setDoc,
+  startAfter,
 } from 'firebase/firestore';
 import { onAuthStateChanged } from 'firebase/auth';
 import { auth, db } from '../config/firebase';
+import { isBanned } from '../domain/forumModeration';
+import { studentApi, studentApiRequest } from '../services/studentApi';
+import ForumThreadModal from '../components/ForumThreadModal';
+import ReportModal from '../components/ReportModal';
 import { colors } from '../theme/colors';
-import { studioStyles, studio } from '../components/StudioScreen';
-const forumColors = colors;
+import { studioStyles } from '../components/StudioScreen';
+
+const POST_PAGE_SIZE = 20;
+const COMMENT_PAGE_SIZE = 30;
 
 const formatRelativeTime = (createdAt, fallback) => {
   if (!createdAt) return fallback || 'Just now';
   try {
     const parsedDate = new Date(createdAt);
     if (isNaN(parsedDate.getTime())) return fallback || 'Just now';
-    
     const diffMs = Date.now() - parsedDate.getTime();
     if (diffMs < 0) return 'Just now';
-    
     const diffSecs = Math.floor(diffMs / 1000);
     const diffMins = Math.floor(diffSecs / 60);
     const diffHours = Math.floor(diffMins / 60);
     const diffDays = Math.floor(diffHours / 24);
-    
-    if (diffSecs < 60) {
-      return 'Just now';
-    } else if (diffMins < 60) {
-      return `${diffMins}m ago`;
-    } else if (diffHours < 24) {
-      return `${diffHours}h ago`;
-    } else if (diffDays < 7) {
-      return `${diffDays}d ago`;
-    } else {
-      return parsedDate.toLocaleDateString();
-    }
-  } catch (error) {
+    if (diffSecs < 60) return 'Just now';
+    if (diffMins < 60) return `${diffMins}m ago`;
+    if (diffHours < 24) return `${diffHours}h ago`;
+    if (diffDays < 7) return `${diffDays}d ago`;
+    return parsedDate.toLocaleDateString();
+  } catch {
     return fallback || 'Just now';
   }
 };
 
-// Inappropriate or toxic words filter list
-import { BANNED_WORDS } from '../domain/forumModeration';
-
 export default function ForumScreen({ route, navigation }) {
   const [posts, setPosts] = useState([]);
+  const [extraPosts, setExtraPosts] = useState([]);
+  const [lastPostDoc, setLastPostDoc] = useState(null);
+  const [hasMorePosts, setHasMorePosts] = useState(false);
+  const [loadingMorePosts, setLoadingMorePosts] = useState(false);
   const [search, setSearch] = useState('');
-  const insets = useSafeAreaInsets();
-
-  useEffect(() => {
-    if (route?.params?.postId && posts.length > 0) {
-      const post = posts.find(p => p.id === route.params.postId);
-      if (post) {
-        setSelectedPost(post);
-        setCommentModalVisible(true);
-        // Clear params to avoid loop
-        if (navigation) {
-          navigation.setParams({ postId: null });
-        }
-      }
-    }
-  }, [route?.params?.postId, posts]);
-  const [modalVisible, setModalVisible] = useState(false);
-  const [newTitle, setNewTitle] = useState('');
-  const [newContent, setNewContent] = useState('');
   const [loading, setLoading] = useState(true);
-  const [isBlocked, setIsBlocked] = useState(false);
-  const [editingPostId, setEditingPostId] = useState(null);
-  const [currentUser, setCurrentUser] = useState(auth.currentUser);
-  const [submitting, setSubmitting] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
+  const [reloadTick, setReloadTick] = useState(0);
+  const [isBlocked, setIsBlocked] = useState(false);
+  const [currentUser, setCurrentUser] = useState(auth.currentUser);
+  const [likedPostIds, setLikedPostIds] = useState(new Set());
 
-  const handleRefresh = () => {
-    setRefreshing(true);
-    setTimeout(() => {
-      setRefreshing(false);
-    }, 1000);
-  };
-
-  // Comments State
   const [commentModalVisible, setCommentModalVisible] = useState(false);
   const [selectedPost, setSelectedPost] = useState(null);
   const [comments, setComments] = useState([]);
-  const [newCommentText, setNewCommentText] = useState('');
+  const [extraComments, setExtraComments] = useState([]);
+  const [lastCommentDoc, setLastCommentDoc] = useState(null);
+  const [hasMoreComments, setHasMoreComments] = useState(false);
   const [loadingComments, setLoadingComments] = useState(false);
+  const [loadingMoreComments, setLoadingMoreComments] = useState(false);
+  const [likedCommentIds, setLikedCommentIds] = useState(new Set());
+  const [newCommentText, setNewCommentText] = useState('');
   const [submittingComment, setSubmittingComment] = useState(false);
-  const [replyingTo, setReplyingTo] = useState(null); // { id, username }
+  const [replyingTo, setReplyingTo] = useState(null);
   // 🚫 DANGER: DO NOT MODIFY OR REVERT THIS KEYBOARD PADDING LOGIC! 🚫
   // This has been manually fixed 3 times. React Native's built-in <KeyboardAvoidingView>
   // is fundamentally broken on Android for transparent Modals and gets permanently stuck.
   // We MUST use explicit state-driven `keyboardHeight` and attach it to the outer <View> padding.
   const [keyboardHeight, setKeyboardHeight] = useState(0);
 
-  // Report State
   const [reportModalVisible, setReportModalVisible] = useState(false);
   const [reportingItem, setReportingItem] = useState(null);
   const [reportingType, setReportingType] = useState('post');
   const [reportReason, setReportReason] = useState('');
   const [submittingReport, setSubmittingReport] = useState(false);
 
-  const commentInputRef = useRef(null);
-
   useEffect(() => {
-    const showSubscription = Keyboard.addListener(
-      Platform.OS === 'ios' ? 'keyboardWillShow' : 'keyboardDidShow',
-      (e) => setKeyboardHeight(e.endCoordinates.height)
-    );
-    const hideSubscription = Keyboard.addListener(
-      Platform.OS === 'ios' ? 'keyboardWillHide' : 'keyboardDidHide',
-      () => setKeyboardHeight(0)
-    );
-    return () => {
-      showSubscription.remove();
-      hideSubscription.remove();
-    };
+    const showSub = Keyboard.addListener(Platform.OS === 'ios' ? 'keyboardWillShow' : 'keyboardDidShow', e => setKeyboardHeight(e.endCoordinates.height));
+    const hideSub = Keyboard.addListener(Platform.OS === 'ios' ? 'keyboardWillHide' : 'keyboardDidHide', () => setKeyboardHeight(0));
+    return () => { showSub.remove(); hideSub.remove(); };
   }, []);
 
-  const authorName = currentUser?.displayName || 'Active Student';
-  const authorPhoto = currentUser?.photoURL || null;
+  useEffect(() => onAuthStateChanged(auth, user => setCurrentUser(user)), []);
 
-  // Real-time synchronization for active post details in modal
-  const activePost = posts.find(p => p.id === selectedPost?.id) || selectedPost;
+  const allPosts = React.useMemo(() => {
+    const merged = new Map();
+    for (const p of posts) merged.set(p.id, p);
+    for (const p of extraPosts) if (!merged.has(p.id)) merged.set(p.id, p);
+    return [...merged.values()];
+  }, [posts, extraPosts]);
+
+  useEffect(() => {
+    const targetId = route?.params?.postId;
+    if (!targetId) return;
+    const found = allPosts.find(p => p.id === targetId);
+    if (found) {
+      setSelectedPost(found);
+      setCommentModalVisible(true);
+      navigation.setParams({ postId: null });
+      return;
+    }
+    if (!currentUser) return;
+    getDoc(doc(db, 'forum_posts', targetId)).then(snap => {
+      if (snap.exists() && snap.data().deleted !== true) {
+        setSelectedPost({ id: snap.id, ...snap.data() });
+        setCommentModalVisible(true);
+      }
+      navigation.setParams({ postId: null });
+    }).catch(() => {});
+  }, [route?.params?.postId, allPosts, currentUser, navigation]);
+
+  const activePost = allPosts.find(p => p.id === selectedPost?.id) || selectedPost;
 
   const [blocked, setBlocked] = useState(new Set());
   useEffect(() => {
@@ -161,244 +148,167 @@ export default function ForumScreen({ route, navigation }) {
       { text: 'Cancel', style: 'cancel' },
       { text: 'Block', onPress: async () => {
         try {
-          await setDoc(doc(db, 'users', currentUser.uid, 'blocked_users', item.authorUid), { blocked: true });
+          await setDoc(doc(db, 'users', currentUser.uid, 'blocked_users', item.authorUid), {
+            blocked: true,
+            username: (item.username || 'Student').slice(0, 160),
+          });
         } catch {
           Alert.alert('Could not block this user', 'Please try again.');
         }
       } },
     ]);
   };
-  const filteredPosts = posts.filter(post => !blocked.has(post.authorUid) &&
-    (post.title || '').toLowerCase().includes(search.toLowerCase()) ||
-    (post.username || '').toLowerCase().includes(search.toLowerCase())
+
+  const q = search.trim().toLowerCase();
+  const filteredPosts = allPosts.filter(post =>
+    post.deleted !== true &&
+    !blocked.has(post.authorUid) &&
+    ((post.title || '').toLowerCase().includes(q) || (post.username || '').toLowerCase().includes(q))
   );
 
-  // Sync auth state dynamically
   useEffect(() => {
-    const unsubscribe = onAuthStateChanged(auth, (user) => {
-      setCurrentUser(user);
-    });
-    return unsubscribe;
-  }, []);
-
-  // Observe the student's forum participation status.
-  useEffect(() => {
-    if (currentUser?.email) {
-      // Privileged moderation lives exclusively in the web portal.
-      const userUnsub = onSnapshot(doc(db, 'users', currentUser.uid), 
-        (docSnap) => {
-          if (docSnap.exists()) {
-            const data = docSnap.data();
-
-            
-            if (data.blockedUntil && data.blockedUntil > Date.now()) {
-              setIsBlocked(true);
-            } else if (data.isBlockedIndefinitely) {
-              setIsBlocked(true);
-            } else {
-              setIsBlocked(false);
-            }
-          } else {
-
-            setIsBlocked(false);
-          }
-        },
-        (error) => {
-          console.error('Error fetching user status in forum:', error);
-        }
-      );
-
-      return () => {
-        userUnsub();
-      };
-    }
-  }, [currentUser]);
-
-  // Dynamically hide/show the parent tab navigator's bar when modals are active
-  useEffect(() => {
-    const shouldHide = commentModalVisible || reportModalVisible || modalVisible;
-    navigation.setOptions({
-      tabBarStyle: shouldHide
-        ? { display: 'none' }
-        : {
-            backgroundColor: colors.white,
-            borderTopColor: colors.peach,
-          }
-    });
-  }, [commentModalVisible, reportModalVisible, modalVisible, navigation]);
-
-  // Real-time Firestore posts listener
-  useEffect(() => {
-    if (!currentUser) {
-      setLoading(false);
-      return;
-    }
-    const q = query(collection(db, 'forum_posts'), orderBy('createdAt', 'desc'));
-    const unsubscribe = onSnapshot(q, 
-      (querySnapshot) => {
-        const postsList = [];
-        querySnapshot.forEach((doc) => {
-          postsList.push({ id: doc.id, ...doc.data() });
-        });
-        setPosts(postsList);
-        setLoading(false);
+    if (!currentUser?.uid) return;
+    return onSnapshot(doc(db, 'users', currentUser.uid),
+      docSnap => {
+        if (!docSnap.exists()) { setIsBlocked(false); return; }
+        const data = docSnap.data();
+        setIsBlocked(Boolean((data.blockedUntil && data.blockedUntil > Date.now()) || data.isBlockedIndefinitely));
       },
-      (error) => {
+      error => console.error('Error fetching user status in forum:', error));
+  }, [currentUser?.uid]);
+
+  useEffect(() => {
+    const shouldHide = commentModalVisible || reportModalVisible;
+    navigation.setOptions({
+      tabBarStyle: shouldHide ? { display: 'none' } : { backgroundColor: colors.white, borderTopColor: colors.peach },
+    });
+  }, [commentModalVisible, reportModalVisible, navigation]);
+
+  useEffect(() => {
+    if (!currentUser) { setLoading(false); setRefreshing(false); return; }
+    const postsQuery = query(collection(db, 'forum_posts'), orderBy('createdAt', 'desc'), limit(POST_PAGE_SIZE + 1));
+    return onSnapshot(postsQuery,
+      querySnapshot => {
+        const docs = querySnapshot.docs.slice(0, POST_PAGE_SIZE);
+        setPosts(docs.map(d => ({ id: d.id, ...d.data() })));
+        setExtraPosts([]);
+        setLastPostDoc(docs.at(-1) || null);
+        setHasMorePosts(querySnapshot.docs.length > POST_PAGE_SIZE);
+        setLoading(false);
+        setRefreshing(false);
+      },
+      error => {
         console.error('Firestore posts fetch error:', error);
         setLoading(false);
+        setRefreshing(false);
         Alert.alert('Database Connection Failed', error.message);
-      }
-    );
+      });
+  }, [currentUser, reloadTick]);
 
-    return unsubscribe;
-  }, [currentUser]);
+  const handleRefresh = useCallback(() => {
+    setRefreshing(true);
+    setReloadTick(t => t + 1);
+  }, []);
 
-  // Comments Listener
+  const loadMorePosts = async () => {
+    if (!lastPostDoc || loadingMorePosts) return;
+    setLoadingMorePosts(true);
+    try {
+      const nextQuery = query(collection(db, 'forum_posts'), orderBy('createdAt', 'desc'), startAfter(lastPostDoc), limit(POST_PAGE_SIZE + 1));
+      const snap = await getDocs(nextQuery);
+      const docs = snap.docs.slice(0, POST_PAGE_SIZE);
+      setExtraPosts(old => [...old, ...docs.map(d => ({ id: d.id, ...d.data() }))]);
+      setLastPostDoc(docs.at(-1) || null);
+      setHasMorePosts(snap.docs.length > POST_PAGE_SIZE);
+    } catch (error) {
+      Alert.alert('Could not load more discussions', error.message);
+    } finally {
+      setLoadingMorePosts(false);
+    }
+  };
+
   useEffect(() => {
-    if (!selectedPost) return;
-
+    if (!selectedPost) { setComments([]); setExtraComments([]); setLastCommentDoc(null); setHasMoreComments(false); return; }
     setLoadingComments(true);
     const commentsQuery = query(
       collection(db, 'forum_posts', selectedPost.id, 'comments'),
-      orderBy('createdAt', 'asc')
+      orderBy('createdAt', 'asc'),
+      limit(COMMENT_PAGE_SIZE + 1),
     );
-
-    const unsubscribe = onSnapshot(commentsQuery, 
-      (querySnapshot) => {
-        const commentsList = [];
-        querySnapshot.forEach((doc) => {
-          commentsList.push({ id: doc.id, ...doc.data() });
-        });
-        setComments(commentsList);
+    return onSnapshot(commentsQuery,
+      querySnapshot => {
+        const docs = querySnapshot.docs.slice(0, COMMENT_PAGE_SIZE);
+        setComments(docs.map(d => ({ id: d.id, ...d.data() })));
+        setExtraComments([]);
+        setLastCommentDoc(docs.at(-1) || null);
+        setHasMoreComments(querySnapshot.docs.length > COMMENT_PAGE_SIZE);
         setLoadingComments(false);
       },
-      (error) => {
+      error => {
         console.error('Comments fetch error:', error);
         setLoadingComments(false);
         Alert.alert('Comments Loading Failed', error.message);
-      }
-    );
+      });
+  }, [selectedPost?.id]);
 
-    return unsubscribe;
-  }, [selectedPost]);
+  const loadMoreComments = async () => {
+    if (!selectedPost || !lastCommentDoc || loadingMoreComments) return;
+    setLoadingMoreComments(true);
+    try {
+      const nextQuery = query(
+        collection(db, 'forum_posts', selectedPost.id, 'comments'),
+        orderBy('createdAt', 'asc'),
+        startAfter(lastCommentDoc),
+        limit(COMMENT_PAGE_SIZE + 1),
+      );
+      const snap = await getDocs(nextQuery);
+      const docs = snap.docs.slice(0, COMMENT_PAGE_SIZE);
+      setExtraComments(old => [...old, ...docs.map(d => ({ id: d.id, ...d.data() }))]);
+      setLastCommentDoc(docs.at(-1) || null);
+      setHasMoreComments(snap.docs.length > COMMENT_PAGE_SIZE);
+    } catch (error) {
+      Alert.alert('Could not load more replies', error.message);
+    } finally {
+      setLoadingMoreComments(false);
+    }
+  };
 
-  // Comment counts are maintained by a trusted backend trigger.
+  const allComments = React.useMemo(() => {
+    const merged = new Map();
+    for (const c of comments) merged.set(c.id, c);
+    for (const c of extraComments) if (!merged.has(c.id)) merged.set(c.id, c);
+    return [...merged.values()];
+  }, [comments, extraComments]);
 
-  // Tree helper to display threaded comments
   const getThreadedComments = () => {
     const map = {};
     const roots = [];
-    
-    comments.forEach(c => {
-      map[c.id] = { ...c, children: [] };
+    allComments.forEach(c => { map[c.id] = { ...c, children: [] }; });
+    allComments.forEach(c => {
+      if (c.parentId && map[c.parentId]) map[c.parentId].children.push(map[c.id]);
+      else roots.push(map[c.id]);
     });
-    
-    comments.forEach(c => {
-      if (c.parentId && map[c.parentId]) {
-        map[c.parentId].children.push(map[c.id]);
-      } else {
-        roots.push(map[c.id]);
-      }
-    });
-
     const flattened = [];
     const flatten = (nodes, depth = 0) => {
       nodes.forEach(node => {
         if (!blocked.has(node.authorUid)) flattened.push({ ...node, depth });
-        if (node.children && node.children.length > 0) {
-          flatten(node.children, depth + 1);
-        }
+        if (node.children?.length) flatten(node.children, depth + 1);
       });
     };
-    
     flatten(roots);
     return flattened;
   };
 
-  const handleCreatePost = async () => {
-    if (isBlocked) {
-      Alert.alert('Blocked', 'You are currently blocked from participating in the forum.');
-      return;
-    }
-
-    if (!newTitle.trim() || !newContent.trim()) {
-      Alert.alert('Empty Fields', 'Please enter both a title and details for your question.');
-      return;
-    }
-
-    // Safety Filter / Moderation check
-    const fullTextToCheck = `${newTitle} ${newContent}`.toLowerCase();
-    const hasInappropriateContent = BANNED_WORDS.some(word => 
-      fullTextToCheck.includes(word)
-    );
-
-    if (hasInappropriateContent) {
-      Alert.alert(
-        'Community Safety Moderation',
-        'Your question or description contains terms that violate our community safety guidelines. Please keep all educational posts positive and constructive.',
-        [{ text: 'Edit Content' }]
-      );
-      return;
-    }
-
-    setSubmitting(true);
-
-    try {
-      if (editingPostId) {
-        const postRef = doc(db, 'forum_posts', editingPostId);
-        await updateDoc(postRef, {
-          title: newTitle.trim(),
-          preview: newContent.trim(),
-          time: 'Just now (Edited)'
-        });
-      } else {
-        await addDoc(collection(db, 'forum_posts'), {
-          authorUid: currentUser.uid,
-          username: authorName,
-          authorEmail: currentUser?.email || '',
-          photoURL: authorPhoto,
-          time: 'Just now',
-          title: newTitle.trim(),
-          preview: newContent.trim(),
-          likes: 0,
-          likedBy: [],
-          comments: 0,
-          createdAt: new Date().toISOString(),
-        });
-      }
-      
-      setNewTitle('');
-      setNewContent('');
-      setEditingPostId(null);
-      setModalVisible(false);
-      Alert.alert(editingPostId ? 'Post Updated!' : 'Post Published!', 'Your educational discussion is now live on the cloud database.');
-    } catch (error) {
-      console.error('Firestore post error:', error);
-      Alert.alert('Publishing Failed', error.message);
-    } finally {
-      setSubmitting(false);
-    }
-  };
-
-  const handleEditClick = (item) => {
-    setNewTitle(item.title);
-    setNewContent(item.preview);
-    setEditingPostId(item.id);
-    setModalVisible(true);
-  };
-
-  const handleDeleteClick = (item) => {
-    Alert.alert('Delete Post', 'Are you sure you want to remove this discussion from the cloud?', [
+  const handleDeleteClick = item => {
+    Alert.alert('Delete Post', 'Are you sure you want to remove this discussion?', [
       { text: 'Cancel', style: 'cancel' },
       { text: 'Delete', style: 'destructive', onPress: async () => {
-          try {
-            await deleteDoc(doc(db, 'forum_posts', item.id));
-
-          } catch (err) {
-            console.error('Firestore delete error:', err);
-            Alert.alert('Delete Failed', err.message);
-          }
-      }}
+        try {
+          await studentApiRequest('/forum/posts/' + encodeURIComponent(item.id), 'DELETE');
+        } catch (err) {
+          Alert.alert('Delete Failed', err.message);
+        }
+      } },
     ]);
   };
 
@@ -415,154 +325,95 @@ export default function ForumScreen({ route, navigation }) {
       Alert.alert('Reason Required', 'Please explain why you are reporting this content.');
       return;
     }
-
     setSubmittingReport(true);
     try {
-      await addDoc(collection(db, 'reports'), {
+      await studentApi('/reports', {
         type: reportingType,
         targetId: reportingItem.id,
         postId: reportingType === 'post' ? reportingItem.id : (selectedPost?.id || ''),
-        reportedUserEmail: reportingItem.authorEmail || '',
-        reportedUsername: reportingItem.username || '',
-        content: reportingType === 'post' ? `${reportingItem.title}: ${reportingItem.preview}` : (reportingItem.text || reportingItem.content || ''),
         reason: trimmedReason,
-        reportedBy: currentUser?.email || '',
-        reporterUid: currentUser.uid,
-        status: 'open',
-        createdAt: new Date().toISOString()
       });
       setReportModalVisible(false);
       Alert.alert('Reported', 'Thank you for keeping our community safe. Moderators will review this.');
     } catch (err) {
-      console.error('Submit report error:', err);
       Alert.alert('Error', err.message);
     } finally {
       setSubmittingReport(false);
     }
   };
 
-  const handleDeleteComment = (comment) => {
+  const handleDeleteComment = comment => {
     Alert.alert('Delete Reply', 'Are you sure you want to delete this reply?', [
       { text: 'Cancel', style: 'cancel' },
       { text: 'Delete', style: 'destructive', onPress: async () => {
-          try {
-            await updateDoc(doc(db, 'forum_posts', activePost.id, 'comments', comment.id), {
-              text: '[deleted]', deleted: true
-            });
-          } catch (err) {
-            Alert.alert('Delete Failed', err.message);
-          }
-      }}
+        try {
+          await studentApiRequest(`/forum/posts/${encodeURIComponent(activePost.id)}/comments/${encodeURIComponent(comment.id)}`, 'DELETE');
+        } catch (err) {
+          Alert.alert('Delete Failed', err.message);
+        }
+      } },
     ]);
   };
 
-  const handleLikePost = async (post) => {
-    if (!currentUser?.email) {
-      Alert.alert('Authentication Required', 'Please log in to like posts.');
-      return;
-    }
+  const handleLikePost = async post => {
+    if (!currentUser) { Alert.alert('Authentication Required', 'Please log in to like posts.'); return; }
     try {
-      const postRef = doc(db, 'forum_posts', post.id);
-      const emailLower = currentUser.email.toLowerCase();
-      const likedBy = Array.isArray(post.likedBy) ? post.likedBy : [];
-      const hasLiked = likedBy.includes(emailLower);
-
-      if (hasLiked) {
-        await updateDoc(postRef, {
-          likedBy: arrayRemove(emailLower),
-          likes: increment(-1)
-        });
-      } else {
-        await updateDoc(postRef, {
-          likedBy: arrayUnion(emailLower),
-          likes: increment(1)
-        });
-      }
+      const result = await studentApi(`/forum/posts/${encodeURIComponent(post.id)}/like`, {});
+      setLikedPostIds(prev => {
+        const next = new Set(prev);
+        if (result.liked) next.add(post.id); else next.delete(post.id);
+        return next;
+      });
     } catch (err) {
-      console.error('Like post error:', err);
       Alert.alert('Action Failed', err.message);
     }
   };
 
-  const handleLikeComment = async (comment) => {
-    if (!currentUser?.email || !activePost) {
-      Alert.alert('Authentication Required', 'Please log in to like replies.');
-      return;
-    }
+  const handleLikeComment = async comment => {
+    if (!currentUser || !activePost) { Alert.alert('Authentication Required', 'Please log in to like replies.'); return; }
     try {
-      const commentRef = doc(db, 'forum_posts', activePost.id, 'comments', comment.id);
-      const emailLower = currentUser.email.toLowerCase();
-      const likedBy = Array.isArray(comment.likedBy) ? comment.likedBy : [];
-      const hasLiked = likedBy.includes(emailLower);
-
-      if (hasLiked) {
-        await updateDoc(commentRef, {
-          likedBy: arrayRemove(emailLower)
-        });
-      } else {
-        await updateDoc(commentRef, {
-          likedBy: arrayUnion(emailLower)
-        });
-      }
+      const result = await studentApi(`/forum/posts/${encodeURIComponent(activePost.id)}/comments/${encodeURIComponent(comment.id)}/like`, {});
+      setLikedCommentIds(prev => {
+        const next = new Set(prev);
+        if (result.liked) next.add(comment.id); else next.delete(comment.id);
+        return next;
+      });
     } catch (err) {
-      console.error('Like comment error:', err);
       Alert.alert('Action Failed', err.message);
     }
   };
 
   const handleAddComment = async () => {
-    if (isBlocked) {
-      Alert.alert('Blocked', 'You are currently blocked from participating in the forum.');
-      return;
-    }
-    if (!newCommentText.trim()) return;
-    if (BANNED_WORDS.some(word => newCommentText.toLowerCase().includes(word))) {
+    if (isBlocked) { Alert.alert('Blocked', 'You are currently blocked from participating in the forum.'); return; }
+    const text = newCommentText.trim();
+    if (!text) return;
+    if (isBanned(text)) {
       Alert.alert('Community Guidelines', 'Please keep your response respectful and appropriate.');
       return;
     }
     setSubmittingComment(true);
-
     try {
-      const commentData = {
-        text: newCommentText.trim(),
-        authorUid: currentUser.uid,
-        username: authorName,
-        authorEmail: currentUser?.email || '',
-        photoURL: authorPhoto,
-        createdAt: new Date().toISOString(),
-        likedBy: []
-      };
-
-      if (replyingTo) {
-        commentData.parentId = replyingTo.id;
-        commentData.replyToUsername = replyingTo.username;
-      }
-
-      // 1. Add comment to subcollection
-      await addDoc(collection(db, 'forum_posts', activePost.id, 'comments'), commentData);
-
+      await studentApi(`/forum/posts/${encodeURIComponent(activePost.id)}/comments`, {
+        text,
+        ...(replyingTo ? { parentId: replyingTo.id } : {}),
+      });
       setNewCommentText('');
       setReplyingTo(null);
     } catch (err) {
-      console.error('Add comment error:', err);
       Alert.alert('Comment Post Failed', err.message);
     } finally {
       setSubmittingComment(false);
     }
   };
 
-  const startReply = (comment) => {
-    setReplyingTo({ id: comment.id, username: comment.username });
-    if (commentInputRef.current) {
-      commentInputRef.current.focus();
-    }
-  };
-
   const renderPost = ({ item }) => {
-    const isOwner = !item.official && currentUser?.email && item.authorEmail && item.authorEmail.toLowerCase() === currentUser.email.toLowerCase();
     const emailLower = currentUser?.email?.toLowerCase();
+    const isOwner = !item.official && (
+      item.authorUid === currentUser?.uid ||
+      (!item.authorUid && emailLower && item.authorEmail?.toLowerCase() === emailLower)
+    );
     const likedBy = Array.isArray(item.likedBy) ? item.likedBy : [];
-    const hasLiked = emailLower && likedBy.includes(emailLower);
+    const hasLiked = likedPostIds.has(item.id) || Boolean(emailLower && likedBy.includes(emailLower));
 
     const openThread = () => { setSelectedPost(item); setCommentModalVisible(true); };
     const postOptions = () => {
@@ -572,7 +423,7 @@ export default function ForumScreen({ route, navigation }) {
       }
       actions.push({ text: 'Report', onPress: () => handleReport('post', item) });
       if (isOwner) {
-        actions.push({ text: 'Edit', onPress: () => handleEditClick(item) });
+        actions.push({ text: 'Edit', onPress: () => navigation.navigate('ForumComposer', { post: item }) });
         actions.push({ text: 'Delete', style: 'destructive', onPress: () => handleDeleteClick(item) });
       }
       actions.push({ text: 'Cancel', style: 'cancel' });
@@ -585,12 +436,10 @@ export default function ForumScreen({ route, navigation }) {
           <View style={styles.cardHeader}>
             <View style={styles.userInfo}>
               {item.photoURL ? (
-                <Image source={{ uri: item.photoURL }} style={styles.avatarImage} />
+                <Image source={{ uri: item.photoURL }} style={styles.avatarImage}/>
               ) : (
                 <View style={styles.avatar}>
-                  <Text style={styles.avatarText}>
-                    {item.username ? item.username[0]?.toUpperCase() : 'S'}
-                  </Text>
+                  <Text style={styles.avatarText}>{item.username ? item.username[0]?.toUpperCase() : 'S'}</Text>
                 </View>
               )}
               <View>
@@ -601,7 +450,7 @@ export default function ForumScreen({ route, navigation }) {
                 <Text style={styles.time}>{formatRelativeTime(item.createdAt, item.time)}</Text>
               </View>
             </View>
-            <TouchableOpacity hitSlop={8} accessibilityRole="button" accessibilityLabel="Post options"
+            <TouchableOpacity style={styles.optionsButton} accessibilityRole="button" accessibilityLabel="Post options"
               onPress={event => { event?.stopPropagation?.(); postOptions(); }}>
               <Ionicons name="ellipsis-horizontal" size={21} color={colors.textMuted}/>
             </TouchableOpacity>
@@ -611,14 +460,15 @@ export default function ForumScreen({ route, navigation }) {
             <Text numberOfLines={2} style={styles.postPreview}>{item.preview}</Text>
           </TouchableOpacity>
           <View style={styles.postFooter}>
-            <TouchableOpacity style={styles.actionButton} onPress={openThread} accessibilityRole="button">
+            <TouchableOpacity style={styles.actionButton} onPress={openThread} accessibilityRole="button" accessibilityLabel={`Open replies (${item.comments || 0})`}>
               <Ionicons name="chatbubble-outline" size={16} color={colors.textMuted}/>
               <Text style={styles.footerItem}>{item.comments || 0}</Text>
             </TouchableOpacity>
-            <TouchableOpacity 
-              style={[styles.actionButton, hasLiked && { backgroundColor: '#FFE6E6' }]} 
+            <TouchableOpacity
+              style={[styles.actionButton, hasLiked && { backgroundColor: '#FFE6E6' }]}
               onPress={() => handleLikePost(item)}
               accessibilityRole="button"
+              accessibilityLabel={`Like post (${item.likes || 0})`}
               accessibilityState={{ selected: Boolean(hasLiked) }}
             >
               <Ionicons name={hasLiked ? 'heart' : 'heart-outline'} size={16} color={hasLiked ? colors.coral : colors.textMuted}/>
@@ -632,12 +482,9 @@ export default function ForumScreen({ route, navigation }) {
 
   return (
     <SafeAreaView style={styles.container} edges={['top', 'left', 'right']}>
-      {/* Header */}
       <View style={styles.header}>
         <Text accessibilityRole="header" style={studioStyles.heading}>Community forum</Text>
       </View>
-
-      {/* Search */}
       <View style={styles.searchContainer}>
         <Ionicons name="search" size={18} color={colors.textMuted}/>
         <TextInput
@@ -651,10 +498,9 @@ export default function ForumScreen({ route, navigation }) {
         />
       </View>
 
-      {/* Posts */}
       {loading ? (
         <View style={styles.loadingContainer}>
-          <ActivityIndicator size="large" color={colors.primary} />
+          <ActivityIndicator size="large" color={colors.primary}/>
           <Text style={styles.loadingText}>Syncing Cloud Discussions...</Text>
         </View>
       ) : (
@@ -666,15 +512,22 @@ export default function ForumScreen({ route, navigation }) {
           showsVerticalScrollIndicator={false}
           onRefresh={handleRefresh}
           refreshing={refreshing}
-          ListEmptyComponent={
-            <Text style={styles.noPostsText}>No discussions yet. Start the conversation!</Text>
+          ListEmptyComponent={<Text style={styles.noPostsText}>No discussions yet. Start the conversation!</Text>}
+          ListFooterComponent={
+            hasMorePosts ? (
+              <TouchableOpacity accessibilityRole="button" style={styles.loadMoreBtn}
+                disabled={loadingMorePosts} onPress={loadMorePosts}>
+                <Text style={styles.loadMoreText}>{loadingMorePosts ? 'Loading discussions…' : 'Load older discussions'}</Text>
+              </TouchableOpacity>
+            ) : null
           }
         />
       )}
 
-      <TouchableOpacity 
-        style={[styles.fab, { width: 'auto', height: 'auto', minHeight: 48, paddingHorizontal: 18, paddingVertical: 12, borderRadius: 12 }]}
+      <TouchableOpacity
+        style={styles.fab}
         accessibilityRole="button"
+        accessibilityLabel="New post"
         onPress={() => {
           if (isBlocked) Alert.alert('Forum access is restricted', 'You can browse discussions while posting is restricted.');
           else navigation.navigate('ForumComposer');
@@ -682,744 +535,76 @@ export default function ForumScreen({ route, navigation }) {
         activeOpacity={0.8}
       >
         <Ionicons name="add" size={21} color={colors.bgCard}/>
-        <Text style={{ color: colors.bgCard, fontWeight: '700', fontSize: 15 }}>New post</Text>
+        <Text style={styles.fabLabel}>New post</Text>
       </TouchableOpacity>
 
-      <Modal
-        animationType="slide"
-        transparent={true}
-        visible={modalVisible}
-        onRequestClose={() => setModalVisible(false)}
-      >
-        <View
-          style={[styles.modalOverlay, { paddingBottom: keyboardHeight }]}
-        >
-          <View style={[styles.modalContent, { paddingBottom: Math.max(insets.bottom, 24) }]}>
-            {/* Modal Header */}
-            <View style={styles.modalHeader}>
-              <Text style={styles.modalTitle}>{editingPostId ? 'Edit Question' : 'Ask a Question'}</Text>
-              <TouchableOpacity onPress={() => setModalVisible(false)} disabled={submitting}>
-                <Text style={styles.closeIcon}>✕</Text>
-              </TouchableOpacity>
-            </View>
-
-            {/* Authentic Identity Banner */}
-            <View style={styles.identityBanner}>
-              {authorPhoto ? (
-                <Image source={{ uri: authorPhoto }} style={styles.bannerAvatar} />
-              ) : (
-                <View style={styles.bannerAvatarPlaceholder}>
-                  <Text style={styles.bannerAvatarText}>{authorName[0]?.toUpperCase()}</Text>
-                </View>
-              )}
-              <Text style={styles.identityText}>
-                Posting authentically as <Text style={styles.boldText}>{authorName}</Text>
-              </Text>
-            </View>
-
-            {/* Inputs */}
-            <TextInput
-              style={styles.titleInput}
-              placeholder="Question Title (e.g. Help with stock analysis)"
-              placeholderTextColor={colors.textMuted}
-              value={newTitle}
-              onChangeText={setNewTitle}
-              maxLength={70}
-              editable={!submitting}
-            />
-
-            <TextInput
-              style={styles.contentInput}
-              placeholder="Explain what you want to learn or discuss..."
-              placeholderTextColor={colors.textMuted}
-              value={newContent}
-              onChangeText={setNewContent}
-              multiline={true}
-              numberOfLines={6}
-              editable={!submitting}
-            />
-
-            {/* Publish Button */}
-            <TouchableOpacity 
-              style={[styles.publishButton, submitting && { opacity: 0.7 }]}
-              onPress={handleCreatePost}
-              disabled={submitting}
-              activeOpacity={0.8}
-            >
-              {submitting ? (
-                <ActivityIndicator color={colors.white} size="small" />
-              ) : (
-                <Text style={styles.publishButtonText}>{editingPostId ? 'Save Changes' : 'Publish Question'}</Text>
-              )}
-            </TouchableOpacity>
-          </View>
-        </View>
-      </Modal>
-
-      <Modal
-        animationType="slide"
-        transparent={true}
+      <ForumThreadModal
         visible={commentModalVisible}
-        onRequestClose={() => {
-          setCommentModalVisible(false);
-          setSelectedPost(null);
-          setReplyingTo(null);
-        }}
-      >
-        <View style={[styles.commentModalOverlay, { paddingBottom: keyboardHeight }]}>
-          <View style={styles.commentModalContent}>
-            <View style={styles.dragHandle}/>
-            {/* Header */}
-            <View style={styles.modalHeader}>
-              <Text style={styles.modalTitle}>Discussion Thread</Text>
-              <TouchableOpacity onPress={() => {
-                setCommentModalVisible(false);
-                setSelectedPost(null);
-                setReplyingTo(null);
-              }}>
-                <Text style={styles.closeIcon}>✕</Text>
-              </TouchableOpacity>
-            </View>
+        activePost={activePost}
+        comments={getThreadedComments()}
+        hasMoreComments={hasMoreComments}
+        loadingComments={loadingComments}
+        loadingMoreComments={loadingMoreComments}
+        onLoadMoreComments={loadMoreComments}
+        newCommentText={newCommentText}
+        onChangeCommentText={setNewCommentText}
+        submittingComment={submittingComment}
+        replyingTo={replyingTo}
+        onCancelReply={() => setReplyingTo(null)}
+        onStartReply={comment => setReplyingTo({ id: comment.id, username: comment.username })}
+        onAddComment={handleAddComment}
+        onLikeComment={handleLikeComment}
+        onDeleteComment={handleDeleteComment}
+        onBlockAuthor={blockAuthor}
+        onReportReply={item => handleReport('reply', item)}
+        currentUser={currentUser}
+        likedCommentIds={likedCommentIds}
+        keyboardHeight={keyboardHeight}
+        formatRelativeTime={formatRelativeTime}
+        onClose={() => { setCommentModalVisible(false); setSelectedPost(null); setReplyingTo(null); }}
+      />
 
-            {activePost && (
-              <FlatList
-                ListHeaderComponent={
-                  <View style={styles.commentHeaderPost}>
-                    <View style={styles.userInfo}>
-                      {activePost.photoURL ? (
-                        <Image source={{ uri: activePost.photoURL }} style={styles.avatarImage} />
-                      ) : (
-                        <View style={styles.avatar}>
-                          <Text style={styles.avatarText}>
-                            {activePost.username ? activePost.username[0]?.toUpperCase() : 'S'}
-                          </Text>
-                        </View>
-                      )}
-                      <View>
-                        <View style={styles.usernameRow}>
-                          <Text style={styles.username}>{activePost.username}</Text>
-                          {activePost.official === true && <Text style={{ color: '#1685D1' }}>✓</Text>}
-                        </View>
-                        <Text style={styles.time}>{formatRelativeTime(activePost.createdAt, activePost.time)}</Text>
-                      </View>
-                    </View>
-                    <Text style={[styles.postTitle, { marginTop: 12 }]}>{activePost.title}</Text>
-                    <Text style={styles.postPreview}>{activePost.preview}</Text>
-                    <View style={styles.divider} />
-                    <Text style={styles.commentsHeading}>Replies ({comments.length})</Text>
-                  </View>
-                }
-                data={getThreadedComments()}
-                keyExtractor={item => item.id}
-                renderItem={({ item }) => {
-                  const hasDepth = item.depth > 0;
-                  const emailLower = currentUser?.email?.toLowerCase();
-                  const commentLikedBy = Array.isArray(item.likedBy) ? item.likedBy : [];
-                  const commentHasLiked = emailLower && commentLikedBy.includes(emailLower);
-
-                  return (
-                    <View style={[
-                      styles.commentCard, 
-                      hasDepth && { 
-                        marginLeft: Math.min(item.depth * 18, 54),
-                        borderLeftWidth: 2,
-                        borderLeftColor: colors.borderSubtle,
-                        paddingLeft: 12
-                      }
-                    ]}>
-                      <View style={styles.commentUserInfo}>
-                        {item.photoURL ? (
-                          <Image source={{ uri: item.photoURL }} style={styles.commentAvatar} />
-                        ) : (
-                          <View style={styles.commentAvatarPlaceholder}>
-                            <Text style={styles.commentAvatarText}>
-                              {item.username ? item.username[0]?.toUpperCase() : 'S'}
-                            </Text>
-                          </View>
-                        )}
-                        <View style={{ flex: 1 }}>
-                          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-                            <Text style={styles.commentUsername}>{item.username}</Text>
-                            {item.official === true && <Text style={{ color: '#1685D1' }}>✓</Text>}
-                            {item.replyToUsername && (
-                              <Text style={styles.replyLabel}>
-                                reply to <Text style={{ fontWeight: 'bold' }}>@{item.replyToUsername}</Text>
-                              </Text>
-                            )}
-                            <Text style={{ fontSize: 11, color: colors.textMuted }}>
-                              • {formatRelativeTime(item.createdAt, 'Just now')}
-                            </Text>
-                          </View>
-                          <Text style={styles.commentText}>{item.text || item.content}</Text>
-                          
-                          <View style={{ flexDirection: 'row', gap: 16, alignItems: 'center', marginTop: 4 }}>
-                            {/* Inline Reply trigger */}
-                            <TouchableOpacity 
-                              onPress={() => startReply(item)}
-                              style={styles.commentReplyButton}
-                            >
-                              <Text style={styles.commentReplyButtonText}>Reply</Text>
-                            </TouchableOpacity>
-
-                            {/* Comment Like trigger */}
-                            <TouchableOpacity 
-                              onPress={() => handleLikeComment(item)}
-                              style={styles.commentReplyButton}
-                            >
-                              <Text style={[
-                                styles.commentReplyButtonText, 
-                                { 
-                                  color: commentHasLiked ? colors.coral : colors.textMuted,
-                                  fontWeight: commentHasLiked ? 'bold' : '600'
-                                }
-                              ]}>
-                                ♥ {commentLikedBy.length}
-                              </Text>
-                            </TouchableOpacity>
-                            {!item.deleted && !item.official && (item.authorEmail?.toLowerCase() === currentUser?.email?.toLowerCase()) && (
-                               <TouchableOpacity onPress={() => handleDeleteComment(item)} style={styles.commentReplyButton}>
-                                 <Text style={[styles.commentReplyButtonText, { color: colors.coral }]}>Delete</Text>
-                               </TouchableOpacity>
-                            )}
-                            {item.authorUid && item.authorUid !== currentUser?.uid && !item.official && <TouchableOpacity style={styles.actionButton} onPress={() => blockAuthor(item)}><Text>Block user</Text></TouchableOpacity>}
-            <TouchableOpacity onPress={() => handleReport('reply', item)} style={styles.commentReplyButton}>
-                                <Text style={[styles.commentReplyButtonText, { color: '#888' }]}>🚩</Text>
-                            </TouchableOpacity>
-                          </View>
-                        </View>
-                      </View>
-                    </View>
-                  );
-                }}
-                ListEmptyComponent={
-                  loadingComments ? (
-                    <ActivityIndicator size="small" color={colors.primary} style={{ marginVertical: 20 }} />
-                  ) : (
-                    <Text style={styles.noCommentsText}>No responses yet. Be the first to reply!</Text>
-                  )
-                }
-                contentContainerStyle={{ paddingBottom: 20 }}
-                showsVerticalScrollIndicator={false}
-              />
-            )}
-
-            {/* Replying indicator banner */}
-            {replyingTo && (
-              <View style={styles.replyingBanner}>
-                <Text style={styles.replyingText}>
-                  Replying to <Text style={{ fontWeight: 'bold' }}>@{replyingTo.username}</Text>
-                </Text>
-                <TouchableOpacity onPress={() => setReplyingTo(null)}>
-                  <Text style={styles.cancelReplyText}>✕ Cancel</Text>
-                </TouchableOpacity>
-              </View>
-            )}
-
-            {/* Comment Input */}
-            <View style={[
-              styles.commentInputContainer,
-              { paddingBottom: Math.max(insets.bottom, 16) }
-            ]}>
-              <TextInput
-                ref={commentInputRef}
-                style={styles.commentInput}
-                placeholder={replyingTo ? `Reply to @${replyingTo.username}...` : "Write a response..."}
-                placeholderTextColor={colors.textMuted}
-                value={newCommentText}
-                onChangeText={setNewCommentText}
-                editable={!submittingComment}
-              />
-              <TouchableOpacity
-                style={[styles.sendButton, submittingComment && { opacity: 0.7 }]}
-                onPress={handleAddComment}
-                disabled={submittingComment}
-              >
-                {submittingComment ? (
-                  <ActivityIndicator color={colors.white} size="small" />
-                ) : (
-                  <Text style={styles.sendButtonText}>Send</Text>
-                )}
-              </TouchableOpacity>
-            </View>
-          </View>
-        </View>
-      </Modal>
-
-      <Modal
-        animationType="slide"
-        transparent={true}
+      <ReportModal
         visible={reportModalVisible}
-        onRequestClose={() => setReportModalVisible(false)}
-      >
-        <View
-          style={[styles.modalOverlay, { paddingBottom: keyboardHeight }]}
-        >
-          <View style={[styles.modalContent, { paddingBottom: Math.max(insets.bottom, 24) }]}>
-            {/* Modal Header */}
-            <View style={styles.modalHeader}>
-              <Text style={styles.modalTitle}>Report Content</Text>
-              <TouchableOpacity onPress={() => setReportModalVisible(false)} disabled={submittingReport}>
-                <Text style={styles.closeIcon}>✕</Text>
-              </TouchableOpacity>
-            </View>
-
-            <Text style={styles.reportHelperText}>
-              Help us keep the community safe. Please explain why you are reporting this {reportingType}:
-            </Text>
-
-            <TextInput
-              style={styles.reportInput}
-              placeholder="e.g. Offensive language, harassment, spam, etc."
-              placeholderTextColor={colors.textMuted}
-              value={reportReason}
-              onChangeText={setReportReason}
-              multiline={true}
-              numberOfLines={4}
-              maxLength={200}
-              editable={!submittingReport}
-            />
-
-            <TouchableOpacity
-              style={[styles.submitReportBtn, submittingReport && { opacity: 0.7 }]}
-              onPress={submitReport}
-              disabled={submittingReport}
-            >
-              {submittingReport ? (
-                <ActivityIndicator size="small" color={colors.white} />
-              ) : (
-                <Text style={styles.submitReportText}>Submit Report</Text>
-              )}
-            </TouchableOpacity>
-          </View>
-        </View>
-      </Modal>
+        reportingType={reportingType}
+        reportReason={reportReason}
+        onChangeReason={setReportReason}
+        submittingReport={submittingReport}
+        onSubmit={submitReport}
+        onClose={() => setReportModalVisible(false)}
+        keyboardHeight={keyboardHeight}
+      />
     </SafeAreaView>
   );
 }
 
 const styles = StyleSheet.create({
-  container: {
-    flex: 1,
-    backgroundColor: colors.bgPrimary,
-  },
-  header: {
-    paddingHorizontal: 20,
-    paddingVertical: 16,
-  },
-  searchContainer: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    backgroundColor: colors.bgCard,
-    marginHorizontal: 20,
-    marginBottom: 16,
-    borderRadius: 14,
-    height: 46,
-    paddingHorizontal: 14,
-    borderWidth: 1,
-    borderColor: colors.borderSubtle,
-  },
-  searchInput: {
-    flex: 1,
-    minHeight: 44,
-    paddingVertical: 10,
-    fontSize: 16,
-    color: colors.textDark,
-  },
-  list: {
-    paddingHorizontal: 20,
-    paddingBottom: 100,
-  },
-  card: {
-    backgroundColor: colors.bgCard,
-    borderRadius: 18,
-    marginBottom: 16,
-    overflow: 'hidden',
-    borderWidth: 1,
-    borderColor: colors.borderSubtle,
-    shadowColor: colors.shadowColor, shadowOpacity: colors.shadowOpacity,
-    shadowRadius: colors.shadowRadius, shadowOffset: colors.shadowOffset, elevation: colors.elevation,
-  },
-  cardContent: {
-    flex: 1,
-    padding: 16,
-  },
-  cardHeader: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    marginBottom: 12,
-  },
-  userInfo: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 10,
-  },
-  avatar: {
-    width: 36,
-    height: 36,
-    borderRadius: 18,
-    backgroundColor: colors.peach,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  avatarImage: {
-    width: 36,
-    height: 36,
-    borderRadius: 18,
-  },
-  avatarText: {
-    color: colors.primary,
-    fontWeight: 'bold',
-    fontSize: 14,
-  },
-  username: {
-    fontSize: 14,
-    fontWeight: '700',
-    color: colors.textPrimary,
-  },
-  usernameRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-  },
-  time: {
-    fontSize: 11,
-    color: colors.textMuted,
-  },
-  postTitle: {
-    fontSize: 16,
-    fontWeight: 'bold',
-    color: colors.textDark,
-    marginBottom: 6,
-  },
-  postPreview: {
-    fontSize: 14,
-    color: colors.textSecondary,
-    lineHeight: 20,
-    marginBottom: 12,
-  },
-  postFooter: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: 10,
-    alignItems: 'center',
-    borderTopWidth: 1, borderTopColor: colors.borderSubtle, paddingTop: 10, marginTop: 4,
-  },
-  actionButton: {
-    paddingVertical: 4,
-    paddingHorizontal: 8,
-    borderRadius: 8,
-    backgroundColor: colors.bgTinted,
-    flexDirection: 'row', alignItems: 'center', gap: 6,
-  },
-  footerItem: {
-    fontSize: 13,
-    color: colors.textMuted,
-  },
-  fab: {
-    position: 'absolute',
-    bottom: 16,
-    right: 24,
-    width: 56,
-    height: 56,
-    borderRadius: 999,
-    height: 48,
-    backgroundColor: colors.brandPrimary,
-    flexDirection: 'row', gap: 6,
-    alignItems: 'center',
-    justifyContent: 'center',
-    shadowColor: colors.shadowColor,
-    shadowOffset: { width: 0, height: 4 },
-    shadowOpacity: 0.12,
-    shadowRadius: 8,
-    elevation: 6,
-  },
-  fabText: {
-    fontSize: 28,
-    color: colors.white,
-    fontWeight: '300',
-  },
-  // Modal Styles
-  modalOverlay: {
-    flex: 1,
-    backgroundColor: 'rgba(0, 0, 0, 0.5)',
-    justifyContent: 'flex-end',
-  },
-  modalContent: {
-    backgroundColor: colors.white,
-    borderTopLeftRadius: 24,
-    borderTopRightRadius: 24,
-    padding: 24,
-    paddingBottom: Platform.OS === 'ios' ? 44 : 24,
-  },
-  dragHandle: { width: 36, height: 4, borderRadius: 2, backgroundColor: '#D6CCC2', alignSelf: 'center', marginTop: 10, marginBottom: 6 },
-  modalHeader: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    marginBottom: 16,
-  },
-  modalTitle: {
-    fontSize: 20,
-    fontWeight: 'bold',
-    color: colors.textDark,
-  },
-  closeIcon: {
-    fontSize: 20,
-    color: colors.textMuted,
-    padding: 4,
-  },
-  identityBanner: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    backgroundColor: colors.background,
-    padding: 12,
-    borderRadius: 12,
-    marginBottom: 16,
-    gap: 10,
-  },
-  bannerAvatar: {
-    width: 28,
-    height: 28,
-    borderRadius: 14,
-  },
-  bannerAvatarPlaceholder: {
-    width: 28,
-    height: 28,
-    borderRadius: 14,
-    backgroundColor: colors.primary,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  bannerAvatarText: {
-    color: colors.white,
-    fontSize: 12,
-    fontWeight: 'bold',
-  },
-  identityText: {
-    fontSize: 12,
-    color: colors.textMuted,
-  },
-  boldText: {
-    fontWeight: 'bold',
-    color: colors.textDark,
-  },
-  titleInput: {
-    borderWidth: 1,
-    borderColor: '#DDDDDD',
-    borderRadius: 10,
-    paddingHorizontal: 16,
-    paddingVertical: 12,
-    fontSize: 15,
-    color: colors.textDark,
-    marginBottom: 16,
-  },
-  contentInput: {
-    borderWidth: 1,
-    borderColor: '#DDDDDD',
-    borderRadius: 10,
-    paddingHorizontal: 16,
-    paddingVertical: 12,
-    fontSize: 15,
-    color: colors.textDark,
-    marginBottom: 20,
-    textAlignVertical: 'top',
-    height: 120,
-  },
-  publishButton: {
-    backgroundColor: colors.primary,
-    borderRadius: 12,
-    paddingVertical: 14,
-    alignItems: 'center',
-  },
-  publishButtonText: {
-    color: colors.white,
-    fontSize: 16,
-    fontWeight: 'bold',
-  },
-  loadingContainer: {
-    flex: 1,
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 12,
-  },
-  loadingText: {
-    color: colors.textMuted,
-    fontSize: 14,
-  },
-  // Comments Modal Styles
-  commentModalOverlay: {
-    flex: 1,
-    backgroundColor: 'rgba(0,0,0,0.5)',
-    justifyContent: 'flex-end',
-  },
-  commentModalContent: {
-    flex: 1,
-    backgroundColor: colors.white,
-    borderTopLeftRadius: 24,
-    borderTopRightRadius: 24,
-    paddingHorizontal: 20,
-    paddingTop: 20,
-    // Restricts modal height to 90% of screen to look premium and allow exit clicking
-    maxHeight: '92%',
-  },
-  commentHeaderPost: {
-    paddingVertical: 16,
-  },
-  divider: {
-    height: 1,
-    backgroundColor: '#F0F0F0',
-    marginVertical: 16,
-  },
-  commentsHeading: {
-    fontSize: 18,
-    fontWeight: 'bold',
-    color: colors.textDark,
-    marginBottom: 12,
-  },
-  noCommentsText: {
-    color: colors.textMuted,
-    textAlign: 'center',
-    marginVertical: 32,
-    fontSize: 14,
-  },
-  commentCard: {
-    paddingVertical: 10,
-    marginVertical: 4,
-  },
-  commentUserInfo: {
-    flexDirection: 'row',
-    gap: 10,
-    alignItems: 'flex-start',
-  },
-  commentAvatar: {
-    width: 28,
-    height: 28,
-    borderRadius: 14,
-  },
-  commentAvatarPlaceholder: {
-    width: 28,
-    height: 28,
-    borderRadius: 14,
-    backgroundColor: colors.peach,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  commentAvatarText: {
-    color: colors.primary,
-    fontSize: 12,
-    fontWeight: 'bold',
-  },
-  commentUsername: {
-    fontSize: 13,
-    fontWeight: 'bold',
-    color: colors.textDark,
-  },
-  replyLabel: {
-    fontSize: 11,
-    color: colors.textMuted,
-  },
-  commentText: {
-    fontSize: 14,
-    color: '#444',
-    lineHeight: 18,
-    marginTop: 2,
-  },
-  commentReplyButton: {
-    marginTop: 4,
-    alignSelf: 'flex-start',
-  },
-  commentReplyButtonText: {
-    color: colors.primary,
-    fontSize: 12,
-    fontWeight: '600',
-  },
-  replyingBanner: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    backgroundColor: '#FFF2E6',
-    borderWidth: 1,
-    borderColor: '#FFD9B3',
-    padding: 10,
-    borderRadius: 10,
-    marginBottom: 8,
-  },
-  replyingText: {
-    color: colors.primary,
-    fontSize: 13,
-  },
-  cancelReplyText: {
-    color: colors.coral,
-    fontSize: 13,
-    fontWeight: 'bold',
-  },
-  commentInputContainer: {
-    flexDirection: 'row',
-    paddingVertical: 12,
-    backgroundColor: colors.white,
-    borderTopWidth: 1,
-    borderTopColor: '#F0F0F0',
-    alignItems: 'center',
-    gap: 10,
-  },
-  commentInput: {
-    flex: 1,
-    backgroundColor: '#F5F5F5',
-    borderRadius: 20,
-    paddingHorizontal: 16,
-    paddingVertical: 10,
-    fontSize: 14,
-    color: colors.textDark,
-    maxHeight: 100,
-  },
-  sendButton: {
-    backgroundColor: colors.primary,
-    borderRadius: 20,
-    paddingHorizontal: 18,
-    paddingVertical: 10,
-    justifyContent: 'center',
-    alignItems: 'center',
-  },
-  sendButtonText: {
-    color: colors.white,
-    fontWeight: 'bold',
-    fontSize: 14,
-  },
-  noPostsText: {
-    color: colors.textMuted,
-    textAlign: 'center',
-    marginTop: 40,
-    fontSize: 16,
-  },
-  reportHelperText: {
-    fontSize: 14,
-    color: colors.textMuted,
-    marginBottom: 16,
-    lineHeight: 20,
-  },
-  reportInput: {
-    borderWidth: 1,
-    borderColor: '#EEEEEE',
-    borderRadius: 12,
-    padding: 12,
-    fontSize: 14,
-    color: colors.textDark,
-    backgroundColor: '#FAFAFA',
-    textAlignVertical: 'top',
-    height: 100,
-    marginBottom: 20,
-  },
-  submitReportBtn: {
-    backgroundColor: colors.coral,
-    borderRadius: 12,
-    paddingVertical: 14,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  submitReportText: {
-    color: colors.white,
-    fontSize: 16,
-    fontWeight: 'bold',
-  },
+  container: { flex: 1, backgroundColor: colors.bgPrimary },
+  header: { paddingHorizontal: 20, paddingVertical: 16 },
+  searchContainer: { flexDirection: 'row', alignItems: 'center', backgroundColor: colors.bgCard, marginHorizontal: 20, marginBottom: 16, borderRadius: 14, height: 46, paddingHorizontal: 14, borderWidth: 1, borderColor: colors.borderSubtle },
+  searchInput: { flex: 1, minHeight: 44, paddingVertical: 10, fontSize: 16, color: colors.textDark },
+  list: { paddingHorizontal: 20, paddingBottom: 100 },
+  card: { backgroundColor: colors.bgCard, borderRadius: 18, marginBottom: 16, overflow: 'hidden', borderWidth: 1, borderColor: colors.borderSubtle, shadowColor: colors.shadowColor, shadowOpacity: colors.shadowOpacity, shadowRadius: colors.shadowRadius, shadowOffset: colors.shadowOffset, elevation: colors.elevation },
+  cardContent: { flex: 1, padding: 16 },
+  cardHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 },
+  userInfo: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+  avatar: { width: 36, height: 36, borderRadius: 18, backgroundColor: colors.peach, alignItems: 'center', justifyContent: 'center' },
+  avatarImage: { width: 36, height: 36, borderRadius: 18 },
+  avatarText: { color: colors.primary, fontWeight: 'bold', fontSize: 14 },
+  username: { fontSize: 14, fontWeight: '700', color: colors.textPrimary },
+  usernameRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  time: { fontSize: 11, color: colors.textMuted },
+  optionsButton: { minWidth: 44, minHeight: 44, alignItems: 'center', justifyContent: 'center' },
+  postTitle: { fontSize: 16, fontWeight: 'bold', color: colors.textDark, marginBottom: 6 },
+  postPreview: { fontSize: 14, color: colors.textSecondary, lineHeight: 20, marginBottom: 12 },
+  postFooter: { flexDirection: 'row', flexWrap: 'wrap', gap: 10, alignItems: 'center', borderTopWidth: 1, borderTopColor: colors.borderSubtle, paddingTop: 10, marginTop: 4 },
+  actionButton: { minHeight: 44, paddingVertical: 6, paddingHorizontal: 12, borderRadius: 8, backgroundColor: colors.bgTinted, flexDirection: 'row', alignItems: 'center', gap: 6 },
+  footerItem: { fontSize: 13, color: colors.textMuted },
+  fab: { position: 'absolute', bottom: 16, right: 24, minHeight: 48, paddingHorizontal: 18, paddingVertical: 12, borderRadius: 12, backgroundColor: colors.brandPrimary, flexDirection: 'row', gap: 6, alignItems: 'center', justifyContent: 'center', shadowColor: colors.shadowColor, shadowOffset: { width: 0, height: 4 }, shadowOpacity: 0.12, shadowRadius: 8, elevation: 6 },
+  fabLabel: { color: colors.bgCard, fontWeight: '700', fontSize: 15 },
+  loadingContainer: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: 12 },
+  loadingText: { color: colors.textMuted, fontSize: 14 },
+  noPostsText: { color: colors.textMuted, textAlign: 'center', marginTop: 40, fontSize: 16 },
+  loadMoreBtn: { alignSelf: 'center', minHeight: 44, paddingHorizontal: 16, justifyContent: 'center', marginTop: 4 },
+  loadMoreText: { color: colors.primary, fontWeight: '600', fontSize: 14 },
 });

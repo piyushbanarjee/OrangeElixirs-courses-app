@@ -8,7 +8,6 @@ export function createChapterStorage(bucket, now = Date.now) {
   return {
     ownsPdf,
     configured: true,
-    videoConfigured: false,
     async uploadPdf(base64) {
       requireValue(typeof base64 === 'string' && base64.length <= 14000000 &&
         /^[A-Za-z0-9+/]+={0,2}$/.test(base64), 'Invalid PDF upload.');

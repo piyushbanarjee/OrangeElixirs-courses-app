@@ -1,16 +1,17 @@
 import { readFileSync } from 'node:fs';
 import { test, before, after, beforeEach } from 'node:test';
 import { initializeTestEnvironment, assertFails, assertSucceeds } from '@firebase/rules-unit-testing';
-import { doc, collection, getDoc, getDocs, setDoc, updateDoc } from 'firebase/firestore';
+import { doc, collection, getDoc, getDocs, setDoc, updateDoc, deleteDoc } from 'firebase/firestore';
 let env;
 const claims = (uid) => ({ email: `${uid}@example.com`, email_verified: true, name: uid, picture: null, firebase: { sign_in_provider: 'google.com' } });
 const profile = uid => ({ uid, email: `${uid}@example.com`, displayName: uid, photoURL: null, role: 'user', updatedAt: '2026-11-01' });
-const post = uid => ({ authorUid: uid, authorEmail: `${uid}@example.com`, username: uid, photoURL: null, title: 'Question', preview: 'Please explain this concept', likes: 0, likedBy: [], comments: 0, createdAt: '2026-11-01' });
+const post = uid => ({ authorUid: uid, username: uid, photoURL: null, title: 'Question', preview: 'Please explain this concept', likes: 0, comments: 0, deleted: false, createdAt: '2026-11-01' });
 before(async () => { env = await initializeTestEnvironment({ projectId: 'demo-orangeelixers', firestore: { rules: readFileSync('firestore.rules', 'utf8') } }); });
 after(async () => { await env?.cleanup(); });
 beforeEach(async () => { await env.clearFirestore(); await env.withSecurityRulesDisabled(async ctx => {
   const db = ctx.firestore(); await setDoc(doc(db, 'users', 'alice'), profile('alice')); await setDoc(doc(db, 'users', 'bob'), profile('bob'));
   await setDoc(doc(db, 'forum_posts', 'question'), post('alice'));
+  await setDoc(doc(db, 'forum_posts', 'question', 'likes', 'bob'), { uid: 'bob' });
 }); });
 const client = uid => env.authenticatedContext(uid, claims(uid)).firestore();
 test('students may sync Google identity but cannot grant roles, remove bans or read other profiles', async () => {
@@ -27,22 +28,22 @@ test('legacy admin flags and even staff membership cannot write privileged data 
   const db = client('alice'); await assertFails(setDoc(doc(db, 'courses', 'new'), { title: 'Unauthorized' }));
   await assertFails(updateDoc(doc(db, 'users', 'bob'), { isBlockedIndefinitely: true })); await assertFails(setDoc(doc(db, 'admin_audit', 'fake'), { action: 'fake' }));
 });
-test('forum authors can edit text, but cannot impersonate official accounts or change ownership', async () => {
-  const db = client('alice'); await assertSucceeds(updateDoc(doc(db, 'forum_posts', 'question'), { title: 'Edited question' }));
-  for (const update of [{ official: true }, { authorUid: 'bob' }, { username: 'Orange Elixers' }, { comments: 50 }]) await assertFails(updateDoc(doc(db, 'forum_posts', 'question'), update));
-  await assertFails(setDoc(doc(db, 'forum_posts', 'fake'), { ...post('alice'), official: true }));
+test('direct client forum, comment, report, rate_limit, and sandbox_tester writes are denied', async () => {
+  const db = client('alice');
+  await assertFails(setDoc(doc(db, 'forum_posts', 'forged'), { ...post('alice'), createdAt: '9999' }));
+  await assertFails(updateDoc(doc(db, 'forum_posts', 'question'), { title: 'Edited directly' }));
+  await assertFails(deleteDoc(doc(db, 'forum_posts', 'question')));
+  await assertFails(setDoc(doc(db, 'forum_posts', 'question', 'comments', 'c1'), { authorUid: 'alice', text: 'Direct', createdAt: 'now' }));
+  await assertFails(setDoc(doc(db, 'reports', 'fake'), { type: 'post', postId: 'question', targetId: 'question', reason: 'frame', status: 'open' }));
+  await assertFails(getDoc(doc(db, 'rate_limits', 'alice')));
+  await assertFails(setDoc(doc(db, 'sandbox_testers', 'alice'), { allowed: true }));
 });
-test('blocked accounts cannot post, reply, like, or clear their restriction', async () => {
-  await env.withSecurityRulesDisabled(async ctx => updateDoc(doc(ctx.firestore(), 'users', 'bob'), { isBlockedIndefinitely: true }));
-  const db = client('bob'); await assertFails(setDoc(doc(db, 'forum_posts', 'new'), post('bob')));
-  await assertFails(setDoc(doc(db, 'forum_posts', 'question', 'comments', 'new'), { authorUid: 'bob', authorEmail: 'bob@example.com', username: 'bob', photoURL: null, text: 'hello', likedBy: [], createdAt: 'today' }));
-  await assertFails(updateDoc(doc(db, 'forum_posts', 'question'), { likes: 1, likedBy: ['bob@example.com'] }));
-});
-test('likes may change only the current user membership and matching count', async () => {
-  const db = client('bob'); await assertFails(updateDoc(doc(db, 'forum_posts', 'question'), { likedBy: ['alice@example.com'], likes: 1 }));
-  await assertSucceeds(updateDoc(doc(db, 'forum_posts', 'question'), { likedBy: ['bob@example.com'], likes: 1 }));
-  await assertFails(updateDoc(doc(db, 'forum_posts', 'question'), { likedBy: [], likes: 9 }));
-  await assertSucceeds(updateDoc(doc(db, 'forum_posts', 'question'), { likedBy: [], likes: 0 }));
+test('likes subcollection allows reading only own like marker and denies client writes', async () => {
+  const bob = client('bob');
+  const alice = client('alice');
+  await assertSucceeds(getDoc(doc(bob, 'forum_posts', 'question', 'likes', 'bob')));
+  await assertFails(getDoc(doc(alice, 'forum_posts', 'question', 'likes', 'bob')));
+  await assertFails(setDoc(doc(alice, 'forum_posts', 'question', 'likes', 'alice'), { uid: 'alice' }));
 });
 test('users can read notifications and mark them read, but cannot create or rewrite notifications', async () => {
   await env.withSecurityRulesDisabled(async ctx => setDoc(doc(ctx.firestore(), 'users', 'alice', 'notifications', 'one'), { message: 'Reply', read: false }));

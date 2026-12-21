@@ -16,3 +16,20 @@ export function dateLabel(value) {
   const date = new Date(value);
   return Number.isNaN(date.getTime()) ? '—' : date.toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' });
 }
+export function normalizeChapters(modules = []) {
+  if (!Array.isArray(modules)) return [];
+  return modules
+    .map((m, idx) => ({
+      ...m,
+      isFree: Boolean(m?.isFree),
+      _order: Number.isInteger(m?.order) && m.order >= 0 ? m.order : idx,
+      _idx: idx,
+    }))
+    .sort((a, b) => a._order - b._order || a._idx - b._idx)
+    .map(({ _order, _idx, ...m }, index) => ({ ...m, order: index }));
+}
+export function chapterCounts(modules = []) {
+  const list = Array.isArray(modules) ? modules : [];
+  const free = list.filter(m => m?.isFree === true).length;
+  return { free, paid: list.length - free };
+}

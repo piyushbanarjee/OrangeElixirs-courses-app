@@ -14,6 +14,7 @@ import { colors } from '../theme/colors';
 import { signOut } from 'firebase/auth';
 import { GoogleSignin } from '@react-native-google-signin/google-signin';
 import { configureGoogleSignIn } from '../config/google';
+import { identifyPurchases, resetPurchases } from '../services/purchases';
 import { lockSession } from '../security/session';
 
 export default function PinLoginScreen({ navigation, route }) {
@@ -23,6 +24,7 @@ export default function PinLoginScreen({ navigation, route }) {
 
   const completeUnlock = (uid) => {
     unlockSession(uid);
+    identifyPurchases(uid).catch(() => {});
     if (route.params?.changePin) {
       authorizePinChange(uid);
       navigation.replace('PinSetup');
@@ -227,6 +229,7 @@ export default function PinLoginScreen({ navigation, route }) {
       <TouchableOpacity accessibilityRole="button" accessibilityLabel="Forgot PIN? Sign in with Google again" onPress={async () => {
         lockSession();
         try {
+          await resetPurchases();
           try { configureGoogleSignIn(); await GoogleSignin.signOut(); } catch (_) {}
           await signOut(auth);
           navigation.reset({ index: 0, routes: [{ name: 'SignUp' }] });

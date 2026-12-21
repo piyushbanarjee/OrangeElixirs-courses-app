@@ -15,3 +15,11 @@
 .course-store-links { display: flex; flex-wrap: wrap; gap: 14px; }
 .course-store-links a { color: #9e3716; font-weight: 600; text-underline-offset: 3px; }
 .course-save { position: sticky; bottom: 0; display: flex; align-items: center; gap: 12px; padding: 12px 16px; background: #fff; border: 1px solid #e8e4dc; border-radius: 12px; z-index: 2; }
+.badge.free { color: #366929; background: #e8f4e3; text-transform: uppercase; letter-spacing: .04em; font-weight: 700; }
+.badge.paid { color: #9e471a; background: #fdeee4; text-transform: uppercase; letter-spacing: .04em; font-weight: 700; }
+.chapter-summary { font-size: 12px; color: var(--muted); margin-top: 4px; }
+.chapter-toggle { font-size: 11px; padding: 6px 10px; min-height: 30px; border-radius: 6px; border: 1px solid #dedfd7; background: #fff; font-weight: 600; }
+.chapter-toggle:hover { background: #f7f8f3; }
+.lesson-editor[draggable="true"] { cursor: grab; }
+.lesson-editor.dragging { opacity: .55; border-color: var(--orange); }
+.drag-handle-icon { color: #9ca392; flex-shrink: 0; }

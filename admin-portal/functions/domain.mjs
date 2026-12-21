@@ -33,15 +33,26 @@ export function courseInput(input) {
   requireValue(!playProductId || /^[a-z0-9][a-z0-9._]*$/.test(playProductId), 'Google Play product ID must use lowercase letters, numbers, dots, or underscores.');
   requireValue(Array.isArray(input.modules) && input.modules.length <= 200, 'A course can have up to 200 lessons.');
   const seen = new Set();
-  const modules = input.modules.map((module) => {
+  const parsedModules = input.modules.map((module, index) => {
     const moduleId = id(module.id);
     requireValue(!seen.has(moduleId), 'Lesson identifiers must be unique.'); seen.add(moduleId);
+    const hasOrder = Number.isInteger(module.order) && module.order >= 0;
+    requireValue(module.order === undefined || hasOrder, 'Chapter order must be a non-negative integer.');
+    requireValue(module.isFree === undefined || typeof module.isFree === 'boolean', 'Chapter free status must be true or false.');
     return {
-      id: moduleId, title: text(module.title, 'Lesson title', 160),
+      id: moduleId,
+      title: text(module.title, 'Lesson title', 160),
       duration: text(module.duration || '', 'Lesson duration', 40, false),
-      videoUrl: url(module.videoUrl, 'Video URL'), pdfUrl: url(module.pdfUrl, 'PDF URL'),
+      videoUrl: url(module.videoUrl, 'Video URL'),
+      pdfUrl: url(module.pdfUrl, 'PDF URL'),
+      isFree: Boolean(module.isFree),
+      order: hasOrder ? module.order : index,
+      _index: index,
     };
   });
+  const modules = parsedModules
+    .sort((a, b) => a.order - b.order || a._index - b._index)
+    .map(({ _index, ...chapter }, index) => ({ ...chapter, order: index }));
   if (input.status === 'published') {
     requireValue(modules.length > 0 && modules.every(m => m.videoUrl || m.pdfUrl), 'Add video or PDF content to every lesson before publishing.');
     requireValue(input.pricePaise === 0 || playProductId, 'Add the Google Play product ID before publishing a paid course.');

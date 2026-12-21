@@ -32,7 +32,7 @@ Open **Explore sample workspace** for a working UI review without any Firebase a
 
 ## Deployment: Firebase backend and hosting
 
-The parent repository's `firebase.json` deploys this project's `functions/` backend and `dist/` website alongside the shared `firestore.rules`.
+The `admin-portal/` directory is the single source of truth for `firebase.json`, `.firebaserc`, `firestore.rules`, `firestore.indexes.json`, `storage.rules`, `functions/`, and `dist/`.
 
 1. Sign into the Firebase CLI with an account authorized for the existing project.
 2. Enable Google sign-in in Firebase Auth. Add the exact portal host to Authentication -> Authorized domains.
@@ -43,11 +43,11 @@ The parent repository's `firebase.json` deploys this project's `functions/` back
 npm run bootstrap-owner -- actual-owner@gmail.com firebase-project-id
 ```
 
-5. Build and deploy from the parent repository:
+5. Build and deploy from `admin-portal/` (or from the parent repo with `--config admin-portal/firebase.json`):
 
 ```powershell
 npm run admin:build
-npx firebase deploy --only functions:admin-portal,firestore:rules,hosting
+npx firebase --config admin-portal/firebase.json deploy --only functions:admin-portal,firestore:rules,hosting
 ```
 
 ## Chapter Storage

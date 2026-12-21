@@ -25,10 +25,12 @@ function createMockDb(initial = []) {
     doc: path => path,
     collection: prefix => makeQuery(prefix),
     runTransaction: work => work({
-      getAll: async (...refs) => refs.map(ref => ({ exists: records.has(ref), data: () => records.get(ref) })),
-      get: async target => typeof target === 'string'
-        ? { id: target.split('/').at(-1), ref: target, exists: records.has(target), data: () => records.get(target) }
-        : target._exec(),
+      getAll: async (...refs) => refs.map(ref => { const d = records.get(ref); return { exists: records.has(ref), data: () => structuredClone(d) }; }),
+      get: async target => {
+        if (typeof target !== 'string') return target._exec();
+        const d = records.get(target);
+        return { id: target.split('/').at(-1), ref: target, exists: records.has(target), data: () => structuredClone(d) };
+      },
       create: (ref, data) => { assert.ok(!records.has(ref)); records.set(ref, data); },
       set: (ref, data, opts) => records.set(ref, opts?.merge ? { ...(records.get(ref) || {}), ...data } : data),
       update: (ref, data) => records.set(ref, { ...records.get(ref), ...data }),
@@ -86,4 +88,48 @@ test('verified pass is idempotent, stacks, gates sandbox by tester allowlist, an
   assert.equal(await send({ type: 'TRANSFER', transferred_from: ['student'], transferred_to: ['dest'] }), 204);
   assert.equal(records.get('users/student/enrollments/course').status, 'revoked');
   assert.equal(records.get('users/dest/enrollments/course').status, 'active');
+
+  const rcNow = now + 10000;
+  assert.equal(await send({
+    type: 'INITIAL_PURCHASE',
+    transaction_id: 'sub-1',
+    app_user_id: 'sub-user',
+    purchased_at_ms: rcNow,
+    expiration_at_ms: rcNow + 30 * 86400000,
+  }), 204);
+  assert.equal(records.get('users/sub-user/enrollments/course').status, 'active');
+
+  assert.equal(await send({
+    type: 'BILLING_ISSUE',
+    transaction_id: 'sub-1',
+    app_user_id: 'sub-user',
+    grace_period_expiration_at_ms: rcNow + 35 * 86400000,
+  }), 204);
+  assert.equal(records.get('users/sub-user/enrollments/course').billingIssue, true);
+
+  assert.equal(await send({
+    type: 'RENEWAL',
+    transaction_id: 'sub-1',
+    app_user_id: 'sub-user',
+    purchased_at_ms: rcNow,
+    expiration_at_ms: rcNow + 60 * 86400000,
+  }), 204);
+  assert.equal(records.get('users/sub-user/enrollments/course').billingIssue, false);
+
+  assert.equal(await send({
+    type: 'CANCELLATION',
+    transaction_id: 'sub-1',
+    app_user_id: 'sub-user',
+    cancel_reason: 'UNSUBSCRIBE',
+    expiration_at_ms: rcNow + 60 * 86400000,
+  }), 204);
+  assert.equal(records.get('users/sub-user/enrollments/course').status, 'active');
+  assert.equal(records.get('users/sub-user/enrollments/course').autoRenew, false);
+
+  assert.equal(await send({
+    type: 'EXPIRATION',
+    transaction_id: 'sub-1',
+    app_user_id: 'sub-user',
+  }), 204);
+  assert.equal(records.get('users/sub-user/enrollments/course').status, 'expired');
 });

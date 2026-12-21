@@ -21,6 +21,7 @@ import { auth, db } from '../config/firebase';
 import { StudioScreen, studioStyles, studio } from '../components/StudioScreen';
 import { colors } from '../theme/colors';
 import { configureGoogleSignIn } from '../config/google';
+import { identifyPurchases } from '../services/purchases';
 import { authorizePinChange, lockSession } from '../security/session';
 
 export default function SignUpScreen({ navigation }) {
@@ -69,6 +70,7 @@ export default function SignUpScreen({ navigation }) {
       const userCredential = await signInWithCredential(auth, credential);
       const user = userCredential.user;
       if (apple) await applyAppleDisplayName(user, appleDisplayName);
+      identifyPurchases(user.uid).catch(() => {});
       try {
         const result = await studentApi('/account/session', {});
         if (result.deletionCancelled) Alert.alert('Deletion canceled', 'Your account is active again.');

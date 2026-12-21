@@ -1,6 +1,7 @@
 import express from 'express';
 import { randomUUID } from 'node:crypto';
 import { testerEmail, testerGrantRef } from './tester-grants.mjs';
+import { normalizeChapters } from './course-access.mjs';
 import { AppError, requireValue, text, id, courseInput, moderatorAction, assertRole } from './domain.mjs';
 
 export function createApi({ db, auth, storage, allowedOrigins = [], chapterCourseId, logger = console }) {
@@ -92,7 +93,9 @@ export function createApi({ db, auth, storage, allowedOrigins = [], chapterCours
       if (['staff', 'admin_audit'].includes(name)) assertRole(req.actor, true);
       if (name === 'courses' && chapterCourseId) {
         const course = await db.doc('courses/' + chapterCourseId).get();
-        return res.json({ items: course.exists ? [{ ...course.data(), id: course.id }] : [], next: null });
+        if (!course.exists) return res.json({ items: [], next: null });
+        const data = course.data();
+        return res.json({ items: [{ ...data, id: course.id, modules: normalizeChapters(data.modules) }], next: null });
       }
       const q = typeof req.query.q === 'string' ? req.query.q.trim().toLowerCase() : '';
       const status = typeof req.query.status === 'string' ? req.query.status.trim() : '';
@@ -140,7 +143,13 @@ export function createApi({ db, auth, storage, allowedOrigins = [], chapterCours
     const plannedPricePaise = input.plannedPricePaise ?? null;
     requireValue(plannedPricePaise === null || (Number.isSafeInteger(plannedPricePaise) &&
       plannedPricePaise >= 0 && plannedPricePaise <= 100000000), 'Enter a valid planned price.');
-    return { ...data, storeBilling: true, plannedPricePaise, pricePaise: null, modules: data.modules.map(({ id, title, pdfUrl }) => ({ id, title, pdfUrl })) };
+    return {
+      ...data,
+      storeBilling: true,
+      plannedPricePaise,
+      pricePaise: null,
+      modules: data.modules.map(({ id, title, pdfUrl, isFree, order }) => ({ id, title, pdfUrl, isFree, order })),
+    };
   };
   app.post('/courses', route(async (req, res) => {
     const data = readCourseInput(req.body);
@@ -170,6 +179,52 @@ export function createApi({ db, auth, storage, allowedOrigins = [], chapterCours
       tx.update(ref, { ...data, revision: (previous.revision || 0) + 1, updatedAt: new Date(effectiveAtMs).toISOString() });
     });
     res.json({ ok: true });
+  }));
+  app.put('/courses/:id/chapters/reorder', route(async (req, res) => {
+    const ref = db.doc(`courses/${id(req.params.id)}`);
+    const chapterIds = req.body.chapterIds;
+    requireValue(Array.isArray(chapterIds) && chapterIds.length > 0, 'Provide an ordered list of chapter IDs.');
+    const requestedIds = chapterIds.map(value => id(value));
+    const unique = new Set(requestedIds);
+    requireValue(unique.size === requestedIds.length, 'Chapter identifiers must be unique.');
+    const updated = await commit(req.actor, true, 'course.chapters.reorder', ref.id, async tx => {
+      const current = await tx.get(ref);
+      requireValue(current.exists, 'Course not found.', 404);
+      const previous = current.data();
+      if (req.body.expectedRevision !== undefined) {
+        requireValue((previous.revision || 0) === req.body.expectedRevision, 'This course changed elsewhere. Reload before saving.', 409);
+      }
+      const existingModules = normalizeChapters(previous.modules);
+      requireValue(existingModules.length === requestedIds.length && existingModules.every(m => unique.has(m.id)),
+        'Chapter list does not match the saved course chapters.');
+      const byId = new Map(existingModules.map(m => [m.id, m]));
+      const modules = requestedIds.map((chapterId, index) => ({ ...byId.get(chapterId), order: index }));
+      const revision = (previous.revision || 0) + 1;
+      tx.update(ref, { modules, revision, updatedAt: new Date().toISOString() });
+      return { revision, modules };
+    });
+    res.json({ ok: true, ...updated });
+  }));
+  app.put('/courses/:id/chapters/:chapterId/access', route(async (req, res) => {
+    const ref = db.doc(`courses/${id(req.params.id)}`);
+    const chapterId = id(req.params.chapterId);
+    requireValue(typeof req.body.isFree === 'boolean', 'Specify whether the chapter is free or paid.');
+    const isFree = req.body.isFree;
+    const updated = await commit(req.actor, true, 'course.chapter.access', `${ref.id}/${chapterId}`, async tx => {
+      const current = await tx.get(ref);
+      requireValue(current.exists, 'Course not found.', 404);
+      const previous = current.data();
+      if (req.body.expectedRevision !== undefined) {
+        requireValue((previous.revision || 0) === req.body.expectedRevision, 'This course changed elsewhere. Reload before saving.', 409);
+      }
+      const existingModules = normalizeChapters(previous.modules);
+      requireValue(existingModules.some(m => m.id === chapterId), 'Chapter not found.', 404);
+      const modules = existingModules.map(m => (m.id === chapterId ? { ...m, isFree } : m));
+      const revision = (previous.revision || 0) + 1;
+      tx.update(ref, { modules, revision, updatedAt: new Date().toISOString() });
+      return { revision, modules };
+    });
+    res.json({ ok: true, ...updated });
   }));
   // Archive instead of destroying courses or their purchase/progress history.
   app.delete('/courses/:id', route(async (req, res) => {

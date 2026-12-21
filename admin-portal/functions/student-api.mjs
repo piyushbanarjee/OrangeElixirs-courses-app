@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { applyTesterGrant, testerEmail, testerGrantRef } from './tester-grants.mjs';
 import { AppError, requireValue, id, text, isBannedText } from './domain.mjs';
 import { createDeletionRequests } from './account-deletion.mjs';
-import { accessState, courseMetadata } from './course-access.mjs';
+import { accessState, courseMetadata, hasChapterAccess, normalizeChapters } from './course-access.mjs';
 
 const RATE_WINDOW_MS = 10 * 60000;
 const RATE_LIMITS = { post: 5, comment: 20, report: 10 };
@@ -38,7 +38,7 @@ export function createStudentApi({ db, auth, signMedia, chapterCourseId, deletio
   const route = fn => (req, res, next) => Promise.resolve(fn(req, res)).catch(next);
   const enrollmentRef = (uid, courseId) => db.doc(`users/${uid}/enrollments/${courseId}`);
 
-  const assertForumParticipant = async (tx, uid, time, limitKind) => {
+  const readForumParticipant = async (tx, uid, time, limitKind) => {
     requireValue(Boolean(uid), 'Forum access is unavailable.', 403);
     const userRef = db.doc(`users/${uid}`);
     const limitRef = limitKind ? db.doc(`rate_limits/${uid}`) : null;
@@ -48,17 +48,18 @@ export function createStudentApi({ db, auth, signMedia, chapterCourseId, deletio
     requireValue(profile.isBlockedIndefinitely !== true &&
       (!profile.blockedUntil || profile.blockedUntil <= time),
     'Your forum participation is currently restricted.', 403);
+    let commitLimit = () => {};
     if (limitKind) {
       const current = limitSnap.data() || {};
       const bucket = current[limitKind] || { windowStart: time, count: 0 };
       const freshWindow = !Number.isFinite(bucket.windowStart) || time - bucket.windowStart >= RATE_WINDOW_MS;
       const nextCount = freshWindow ? 1 : bucket.count + 1;
       requireValue(nextCount <= RATE_LIMITS[limitKind], 'You are posting too quickly. Please wait a few minutes.', 429);
-      tx.set(limitRef, {
+      commitLimit = () => tx.set(limitRef, {
         [limitKind]: { windowStart: freshWindow ? time : bucket.windowStart, count: nextCount },
       }, { merge: true });
     }
-    return profile;
+    return { profile, commitLimit };
   };
 
   const isAuthor = (data, identity) =>
@@ -156,10 +157,13 @@ export function createStudentApi({ db, auth, signMedia, chapterCourseId, deletio
   }));
   app.get('/courses/:id/modules/:moduleId/media', route(async (req, res) => {
     const { course, enrollment } = await loadCourse(req.uid, req.params.id, req.reviewGrant, req.identity.email);
-    requireValue(accessState(enrollment, now()) === 'active', 'Your course access is unavailable or has expired.', 403);
-    const module = course.modules?.find(m => m.id === id(req.params.moduleId));
+    const modules = normalizeChapters(course.modules);
+    const module = modules.find(m => m.id === id(req.params.moduleId));
     requireValue(module, 'This lesson is no longer available.', 404);
-    const expiry = Date.parse(enrollment.expiresAt);
+    requireValue(hasChapterAccess(module, enrollment, now()), 'Purchase a course pass to unlock this chapter.', 403);
+    const expiry = module.isFree
+      ? Math.max(Date.parse(enrollment?.expiresAt) || 0, now() + 5 * 60000)
+      : Date.parse(enrollment.expiresAt);
     const kind = req.query.kind || 'video';
     requireValue(['video', 'pdf'].includes(kind), 'Choose a video or PDF.');
     const video = kind === 'video' && module.videoUrl ? await signMedia(module.videoUrl, expiry) : null;
@@ -180,9 +184,11 @@ export function createStudentApi({ db, auth, signMedia, chapterCourseId, deletio
       const invitation = chapterCourseId === courseId && email ? (await tx.get(testerGrantRef(db, email))).data() : null;
       const access = course.data()?.status === 'archived'
         ? enrollment.data() : applyTesterGrant(enrollment.data(), invitation, courseId, now());
-      requireValue(accessState(access, now()) === 'active', 'Your course access has expired.', 403);
-      requireValue(course.exists && course.data().modules?.some(m => m.id === moduleId), 'Lesson not found.', 404);
-      const allowed = new Set(course.data().modules.map(m => m.id));
+      const modules = course.exists ? normalizeChapters(course.data().modules) : [];
+      const target = modules.find(m => m.id === moduleId);
+      requireValue(target, 'Lesson not found.', 404);
+      requireValue(hasChapterAccess(target, access, now()), 'Your course access has expired.', 403);
+      const allowed = new Set(modules.map(m => m.id));
       const completedModuleIds = [...new Set([...(previous.data()?.completedModuleIds || []), moduleId])].filter(value => allowed.has(value));
       tx.set(progressRef, { completedModuleIds, updatedAt: new Date(now()).toISOString() });
     });
@@ -206,7 +212,8 @@ export function createStudentApi({ db, auth, signMedia, chapterCourseId, deletio
     const ref = db.collection('forum_posts').doc();
     const time = now();
     await db.runTransaction(async tx => {
-      const profile = await assertForumParticipant(tx, req.uid, time, 'post');
+      const { profile, commitLimit } = await readForumParticipant(tx, req.uid, time, 'post');
+      commitLimit();
       tx.create(ref, {
         authorUid: req.uid,
         username: profile.displayName || req.identity.name || 'Active Student',
@@ -231,7 +238,7 @@ export function createStudentApi({ db, auth, signMedia, chapterCourseId, deletio
     requireValue(!isBannedText(title + ' ' + body), 'Please revise the language in your post before submitting.');
     const time = now();
     await db.runTransaction(async tx => {
-      await assertForumParticipant(tx, req.uid, time);
+      await readForumParticipant(tx, req.uid, time);
       const ref = db.doc(`forum_posts/${postId}`);
       const snap = await tx.get(ref);
       requireValue(snap.exists && snap.data().deleted !== true, 'Discussion not found.', 404);
@@ -260,7 +267,7 @@ export function createStudentApi({ db, auth, signMedia, chapterCourseId, deletio
     const postId = id(req.params.postId);
     const time = now();
     const result = await db.runTransaction(async tx => {
-      await assertForumParticipant(tx, req.uid, time);
+      await readForumParticipant(tx, req.uid, time);
       const postRef = db.doc(`forum_posts/${postId}`);
       const likeRef = postRef.collection('likes').doc(req.uid);
       const [postSnap, likeSnap] = await tx.getAll(postRef, likeRef);
@@ -289,7 +296,7 @@ export function createStudentApi({ db, auth, signMedia, chapterCourseId, deletio
     const commentRef = db.collection(`forum_posts/${postId}/comments`).doc();
     const time = now();
     await db.runTransaction(async tx => {
-      const profile = await assertForumParticipant(tx, req.uid, time, 'comment');
+      const { profile, commitLimit } = await readForumParticipant(tx, req.uid, time, 'comment');
       const postRef = db.doc(`forum_posts/${postId}`);
       const parentRef = parentId ? postRef.collection('comments').doc(parentId) : null;
       const [postSnap, parentSnap] = parentRef ? await tx.getAll(postRef, parentRef) : [await tx.get(postRef), null];
@@ -300,6 +307,7 @@ export function createStudentApi({ db, auth, signMedia, chapterCourseId, deletio
         const parentData = parentSnap.data();
         replyToUsername = parentData.official ? 'Orange Elixirs' : (parentData.username || 'Active Student');
       }
+      commitLimit();
       tx.create(commentRef, {
         authorUid: req.uid,
         username: profile.displayName || req.identity.name || 'Active Student',
@@ -339,7 +347,7 @@ export function createStudentApi({ db, auth, signMedia, chapterCourseId, deletio
     const commentId = id(req.params.commentId);
     const time = now();
     const result = await db.runTransaction(async tx => {
-      await assertForumParticipant(tx, req.uid, time);
+      await readForumParticipant(tx, req.uid, time);
       const commentRef = db.doc(`forum_posts/${postId}/comments/${commentId}`);
       const likeRef = commentRef.collection('likes').doc(req.uid);
       const [commentSnap, likeSnap] = await tx.getAll(commentRef, likeRef);
@@ -369,7 +377,7 @@ export function createStudentApi({ db, auth, signMedia, chapterCourseId, deletio
     const reportRef = db.collection('reports').doc();
     const time = now();
     await db.runTransaction(async tx => {
-      await assertForumParticipant(tx, req.uid, time, 'report');
+      const { commitLimit } = await readForumParticipant(tx, req.uid, time, 'report');
       const targetRef = type === 'post'
         ? db.doc(`forum_posts/${postId}`)
         : db.doc(`forum_posts/${postId}/comments/${targetId}`);
@@ -379,6 +387,7 @@ export function createStudentApi({ db, auth, signMedia, chapterCourseId, deletio
       const content = type === 'post'
         ? `${target.title || ''}: ${target.preview || ''}`
         : (target.text || target.content || '');
+      commitLimit();
       tx.create(reportRef, {
         type,
         targetId,

@@ -1,13 +1,13 @@
 import React, { useEffect, useState } from 'react';
-import { View, Text, ScrollView, TouchableOpacity, ActivityIndicator, StyleSheet } from 'react-native';
+import { View, Text, ScrollView, TouchableOpacity, ActivityIndicator, StyleSheet, Modal } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { SafeAreaView } from 'react-native-safe-area-context';
+import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import { doc, onSnapshot } from 'firebase/firestore';
 import { auth, db } from '../config/firebase';
 import { useCourse } from '../hooks/useCourse';
 import { remainingAccess } from '../domain/learning.mjs';
-import { fetchPass, purchasePass, restorePass } from '../services/purchases';
+import { fetchOfferings, fetchPass, purchasePackage, purchasePass, restorePurchases } from '../services/purchases';
 import { studentApi } from '../services/studentApi';
 import { colors } from '../theme/colors';
 import { studio, studioStyles } from '../components/StudioScreen';
@@ -16,11 +16,18 @@ const pendingKey = (uid, courseId) => `pending_purchase:${uid}:${courseId}`;
 
 export default function CourseDetailsScreen({ route, navigation }) {
   const courseId = route?.params?.courseId || 'orange-elixirs-course';
+  const insets = useSafeAreaInsets();
   const { course, loading, error, clockOffset, reload } = useCourse(courseId);
-  const [busy, setBusy] = useState(false), [pendingVerification, setPendingVerification] = useState(false), [actionError, setActionError] = useState(''), [now, setNow] = useState(Date.now());
+  const [busy, setBusy] = useState(false), [pendingVerification, setPendingVerification] = useState(false);
+  const [actionError, setActionError] = useState(''), [notice, setNotice] = useState('');
+  const [now, setNow] = useState(Date.now());
+  const [paywallChapter, setPaywallChapter] = useState(null);
+  const [offerPkg, setOfferPkg] = useState(null), [product, setProduct] = useState(null);
+
   useEffect(() => { const timer = setInterval(() => setNow(Date.now()), 1000); return () => clearInterval(timer); }, []);
   const access = remainingAccess(course?.access, now + clockOffset);
   const [completed, setCompleted] = useState([]);
+
   useEffect(() => {
     const uid = auth.currentUser?.uid;
     if (!uid || !courseId) return;
@@ -28,6 +35,7 @@ export default function CourseDetailsScreen({ route, navigation }) {
       if (value === '1') setPendingVerification(true);
     }).catch(() => {});
   }, [courseId]);
+
   useEffect(() => {
     const uid = auth.currentUser?.uid;
     if (uid && access.state === 'active' && pendingVerification) {
@@ -36,6 +44,7 @@ export default function CourseDetailsScreen({ route, navigation }) {
       AsyncStorage.removeItem(pendingKey(uid, courseId)).catch(() => {});
     }
   }, [access.state, pendingVerification, courseId]);
+
   useEffect(() => {
     const uid = auth.currentUser?.uid;
     if (!course || !uid) return;
@@ -43,16 +52,29 @@ export default function CourseDetailsScreen({ route, navigation }) {
       snapshot => setCompleted(snapshot.data()?.completedModuleIds || []),
       () => setCompleted([]));
   }, [course?.id, courseId]);
-  const [product, setProduct] = useState(null), [notice, setNotice] = useState('');
+
   useEffect(() => {
     let active = true;
     if (course && access.state !== 'active') {
-      fetchPass().then(result => { if (active) setProduct(result); })
-        .catch(() => { if (active) setActionError('Could not load the store price.'); });
+      Promise.all([
+        fetchOfferings().catch(() => ({ primaryPackage: null })),
+        fetchPass().catch(() => null),
+      ]).then(([offerings, directProduct]) => {
+        if (!active) return;
+        setOfferPkg(offerings?.primaryPackage || null);
+        setProduct(directProduct || offerings?.primaryPackage?.product || null);
+      }).catch(() => {
+        if (active) setActionError('Could not load the store price.');
+      });
     }
     return () => { active = false; };
   }, [course?.id, access.state]);
-  const verifyPending = async () => {
+
+  const openChapter = chapter => navigation.navigate('PdfViewer', {
+    courseId, moduleId: chapter.id, title: chapter.title, completed: completed.includes(chapter.id),
+  });
+
+  const verifyPending = async (targetChapter = null) => {
     const uid = auth.currentUser?.uid;
     if (!uid) return;
     setBusy(true); setActionError('');
@@ -62,15 +84,19 @@ export default function CourseDetailsScreen({ route, navigation }) {
         setPendingVerification(false);
         setNotice('');
         await AsyncStorage.removeItem(pendingKey(uid, courseId)).catch(() => {});
-      } else {
-        setNotice('Access is still being verified. Check again shortly before trying to pay again.');
+        setPaywallChapter(null);
+        reload();
+        if (targetChapter) openChapter(targetChapter);
+        return;
       }
+      setNotice('Access is still being verified. Check again shortly before trying to pay again.');
       reload();
     } catch (e) {
       setActionError(e.message || 'Could not refresh access.');
     } finally { setBusy(false); }
   };
-  const checkout = async (action, isPurchase = false) => {
+
+  const checkout = async (action, isPurchase = false, targetChapter = null) => {
     if (busy || (isPurchase && pendingVerification)) return;
     const uid = auth.currentUser?.uid;
     setBusy(true); setActionError(''); setNotice('');
@@ -78,7 +104,12 @@ export default function CourseDetailsScreen({ route, navigation }) {
       const path = '/courses/' + encodeURIComponent(courseId);
       if (isPurchase) {
         const { course: latest } = await studentApi(path);
-        if (latest.access.state === 'active') { reload(); return; }
+        if (latest.access.state === 'active') {
+          setPaywallChapter(null);
+          reload();
+          if (targetChapter) openChapter(targetChapter);
+          return;
+        }
       }
       await action();
       if (isPurchase && uid) {
@@ -90,7 +121,9 @@ export default function CourseDetailsScreen({ route, navigation }) {
         if (latest.access.state === 'active') {
           setPendingVerification(false);
           if (uid) await AsyncStorage.removeItem(pendingKey(uid, courseId)).catch(() => {});
+          setPaywallChapter(null);
           reload();
+          if (targetChapter) openChapter(targetChapter);
           return;
         }
         if (attempt < 3) await new Promise(resolve => setTimeout(resolve, 1500));
@@ -98,23 +131,58 @@ export default function CourseDetailsScreen({ route, navigation }) {
       setNotice('Access is still being verified. Refresh access before trying to pay again.');
       reload();
     } catch (e) {
-      if (!e.userCancelled) setActionError(e.message || 'The store could not complete this request.');
+      if (e?.userCancelled) {
+        setNotice('Purchase cancelled.');
+      } else {
+        setActionError(e.message || 'The store could not complete this request.');
+      }
     } finally { setBusy(false); }
   };
+
+  const runPurchase = (targetChapter = null) => {
+    if (offerPkg) return checkout(() => purchasePackage(offerPkg), true, targetChapter);
+    if (product) return checkout(() => purchasePass(product), true, targetChapter);
+    setActionError('Course checkout is unavailable right now.');
+  };
+
+  const runRestore = (targetChapter = null) =>
+    checkout(async () => {
+      const result = await restorePurchases();
+      if (!result.active) {
+        setNotice('No active store purchases were found for this account.');
+      }
+    }, false, targetChapter);
+
   const validity = course?.accessDays ?? 30;
-  const chapters = course?.modules.filter(chapter => chapter.hasPdf) || [];
+  const chapters = [...(course?.modules || [])]
+    .filter(chapter => chapter.hasPdf)
+    .sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
+  const isUnlocked = chapter => Boolean(chapter.isFree) || (chapter.locked === false) || access.state === 'active';
+  const unlockedChapters = chapters.filter(isUnlocked);
   const readCount = chapters.filter(chapter => completed.includes(chapter.id)).length;
-  const nextChapter = chapters.find(chapter => !completed.includes(chapter.id));
-  const openChapter = chapter => navigation.navigate('PdfViewer', {
-    courseId, moduleId: chapter.id, title: chapter.title, completed: completed.includes(chapter.id),
-  });
+  const nextChapter = unlockedChapters.find(chapter => !completed.includes(chapter.id)) || chapters[0];
+  const priceLabel = offerPkg?.product?.priceString || product?.priceString || '';
+  const canCheckout = Boolean((offerPkg || product) && course?.status === 'published');
+
+  const handleChapterPress = chapter => {
+    if (isUnlocked(chapter)) {
+      openChapter(chapter);
+    } else {
+      setActionError('');
+      setNotice('');
+      setPaywallChapter(chapter);
+    }
+  };
+
   return <SafeAreaView style={styles.container} edges={route?.params?.courseId ? ['top', 'bottom', 'left', 'right'] : ['top', 'left', 'right']}>
     {route?.params?.courseId && <TouchableOpacity style={styles.back} onPress={() => navigation.goBack()}><Text style={styles.backText}>← Back</Text></TouchableOpacity>}
-    {loading ? <ActivityIndicator color={colors.primary}/> : error ? <TouchableOpacity style={styles.content} onPress={reload}><Text style={styles.error}>{error}</Text><Text style={styles.backText}>Tap to retry</Text></TouchableOpacity> : course && <ScrollView contentContainerStyle={styles.content}>
+    {loading && !course ? <ActivityIndicator color={colors.primary}/> : error && !course ? <TouchableOpacity style={styles.content} onPress={reload}><Text style={styles.error}>{error}</Text><Text style={styles.backText}>Tap to retry</Text></TouchableOpacity> : course && <ScrollView contentContainerStyle={styles.content}>
       <View style={styles.hero}>
         <Text accessibilityRole="header" style={studioStyles.heading}>{course.title}</Text>
         <Text style={styles.description}>{course.description}</Text>
-        <Text style={styles.chapterCount}>{chapters.length} PDF {chapters.length === 1 ? 'chapter' : 'chapters'}</Text>
+        <Text style={styles.chapterCount}>
+          {chapters.length} PDF {chapters.length === 1 ? 'chapter' : 'chapters'} · {chapters.filter(c => c.isFree).length} free
+        </Text>
         {access.state === 'active' && <View style={styles.accessPill}>
           <Ionicons name="time-outline" size={16} color={colors.brandPrimary}/>
           <Text style={styles.accessPillText}>{access.label}{course.access?.expiresAt
@@ -122,49 +190,108 @@ export default function CourseDetailsScreen({ route, navigation }) {
         </View>}
       </View>
       {access.state !== 'active' && <View style={styles.card}>
-        <Text style={styles.access}>{access.state === 'active' ? access.label : validity + '-day course pass'}</Text>
-        {access.state === 'active' && course.access.expiresAt && <Text style={styles.muted}>Access ends {new Date(course.access.expiresAt).toLocaleString()}</Text>}
-        {access.state !== 'active' && <>
-          <Text style={styles.description}>One payment gives you {validity} days of reading access.</Text>
-          {product && course.status === 'published' ? <>
-            <TouchableOpacity disabled={busy || pendingVerification} style={[styles.button, (busy || pendingVerification) && { opacity: 0.6 }]} onPress={() => checkout(() => purchasePass(product), true)}>
-              <Text style={styles.buttonText}>{busy || pendingVerification ? 'Checking with the store…' : 'Buy ' + validity + ' days · ' + product.priceString}</Text>
-            </TouchableOpacity>
-            <TouchableOpacity disabled={busy} style={styles.back} onPress={() => checkout(restorePass)}><Text style={styles.backText}>Restore purchases</Text></TouchableOpacity>
-          </> : <Text style={styles.muted}>Checkout is currently unavailable.</Text>}
-          {notice ? <Text style={styles.notice}>{notice}</Text> : null}
-          <TouchableOpacity disabled={busy} onPress={pendingVerification ? verifyPending : reload}><Text style={styles.backText}>Refresh access</Text></TouchableOpacity>
-        </>}
+        <Text style={styles.access}>{validity}-day course pass</Text>
+        <Text style={styles.description}>One payment gives you {validity} days of reading access to every paid chapter.</Text>
+        {canCheckout ? <>
+          <TouchableOpacity accessibilityRole="button" disabled={busy || pendingVerification}
+            style={[styles.button, (busy || pendingVerification) && { opacity: 0.6 }]}
+            onPress={() => runPurchase()}>
+            <Text style={styles.buttonText}>{busy || pendingVerification ? 'Checking with the store…' : `Buy ${validity} days · ${priceLabel}`}</Text>
+          </TouchableOpacity>
+          <TouchableOpacity accessibilityRole="button" disabled={busy} style={styles.back} onPress={() => runRestore()}>
+            <Text style={styles.backText}>Restore purchases</Text>
+          </TouchableOpacity>
+        </> : <Text style={styles.muted}>Checkout is currently unavailable.</Text>}
+        {notice ? <Text style={styles.notice}>{notice}</Text> : null}
+        <TouchableOpacity accessibilityRole="button" disabled={busy} onPress={() => (pendingVerification ? verifyPending() : reload())}>
+          <Text style={styles.backText}>Refresh access</Text>
+        </TouchableOpacity>
         {actionError ? <Text style={styles.error}>{actionError}</Text> : null}
       </View>}
-      {access.state === 'active' && chapters.length > 0 && <View style={[studioStyles.card, styles.progress]}>
+      {chapters.length > 0 && <View style={[studioStyles.card, styles.progress]}>
         <Text style={studioStyles.label}>{readCount} of {chapters.length} chapters read</Text>
         <View accessibilityRole="progressbar" accessibilityLabel="Chapters read"
           accessibilityValue={{ min: 0, max: chapters.length, now: readCount }} style={styles.track}>
           <View style={[styles.fill, { width: (100 * readCount / chapters.length) + '%' }]}/>
         </View>
         {nextChapter && <TouchableOpacity accessibilityRole="button" style={styles.startButton}
-          onPress={() => openChapter(nextChapter)}>
-          <Text style={styles.startButtonText}>{readCount ? 'Continue reading' : 'Start reading'}</Text>
-          <Ionicons name="arrow-forward" size={18} color={colors.bgCard}/>
+          onPress={() => handleChapterPress(nextChapter)}>
+          <Text style={styles.startButtonText}>
+            {isUnlocked(nextChapter) ? (readCount ? 'Continue reading' : 'Start reading') : 'Unlock full course'}
+          </Text>
+          <Ionicons name={isUnlocked(nextChapter) ? 'arrow-forward' : 'lock-closed'} size={18} color={colors.bgCard}/>
         </TouchableOpacity>}
       </View>}
       <View style={styles.chapterHeading}>
         <Text style={styles.sectionTitle}>Chapters</Text>
       </View>
       {!chapters.length && <Text style={styles.muted}>Chapters will appear here when published.</Text>}
-      {chapters.map((chapter, index) => <TouchableOpacity accessibilityRole="button"
-        disabled={access.state !== 'active'} style={styles.lesson} key={chapter.id}
-        onPress={() => openChapter(chapter)}>
-        <View style={styles.numberBadge}><Text style={styles.number}>{index + 1}</Text></View>
-        <Text style={[styles.lessonTitle, { flex: 1 }]}>{chapter.title}</Text>
-        {access.state === 'active' && completed.includes(chapter.id)
-          ? <Ionicons name="checkmark-circle" size={20} color={colors.brandPrimary}/>
-          : <Ionicons name="chevron-forward" size={20} color={colors.textMuted}/>}
-      </TouchableOpacity>)}
+      {chapters.map((chapter, index) => {
+        const unlocked = isUnlocked(chapter);
+        return <TouchableOpacity accessibilityRole="button"
+          accessibilityLabel={`${chapter.title}, ${chapter.isFree ? 'Free' : unlocked ? 'Unlocked' : 'Locked'}`}
+          style={[styles.lesson, !unlocked && styles.lessonLocked]} key={chapter.id}
+          onPress={() => handleChapterPress(chapter)}>
+          <View style={styles.numberBadge}><Text style={styles.number}>{index + 1}</Text></View>
+          <View style={{ flex: 1, gap: 4 }}>
+            <Text style={styles.lessonTitle}>{chapter.title}</Text>
+            <View style={styles.badgeRow}>
+              <View style={[styles.pill, chapter.isFree ? styles.freePill : unlocked ? styles.unlockedPill : styles.lockedPill]}>
+                <Text style={[styles.pillText, chapter.isFree ? styles.freeText : unlocked ? styles.unlockedText : styles.lockedText]}>
+                  {chapter.isFree ? 'Free' : unlocked ? 'Unlocked' : 'Paid'}
+                </Text>
+              </View>
+            </View>
+          </View>
+          {unlocked ? (
+            completed.includes(chapter.id)
+              ? <Ionicons name="checkmark-circle" size={20} color={colors.brandPrimary}/>
+              : <Ionicons name="chevron-forward" size={20} color={colors.textMuted}/>
+          ) : (
+            <Ionicons name="lock-closed" size={18} color={colors.textMuted}/>
+          )}
+        </TouchableOpacity>;
+      })}
     </ScrollView>}
+
+    <Modal animationType="slide" transparent={true} visible={Boolean(paywallChapter)} onRequestClose={() => !busy && setPaywallChapter(null)}>
+      <View style={styles.paywallOverlay}>
+        <View style={[styles.paywallSheet, { paddingBottom: Math.max(insets.bottom, 24) }]}>
+          <View style={styles.paywallHeader}>
+            <View style={styles.lockBadge}><Ionicons name="lock-closed" size={20} color={colors.brandPrimary}/></View>
+            <TouchableOpacity accessibilityRole="button" accessibilityLabel="Close unlock sheet" style={styles.closeBtn}
+              disabled={busy} onPress={() => setPaywallChapter(null)}>
+              <Ionicons name="close" size={22} color={colors.textMuted}/>
+            </TouchableOpacity>
+          </View>
+          <Text accessibilityRole="header" style={styles.paywallTitle}>Unlock “{paywallChapter?.title}”</Text>
+          <Text style={styles.description}>
+            Get {validity} days of full access to every paid chapter in {course?.title || 'this course'}.
+          </Text>
+          {!!notice && <Text style={styles.notice}>{notice}</Text>}
+          {!!actionError && <Text style={styles.error}>{actionError}</Text>}
+          {canCheckout ? <>
+            <TouchableOpacity accessibilityRole="button" disabled={busy || pendingVerification}
+              style={[styles.button, (busy || pendingVerification) && { opacity: 0.6 }]}
+              onPress={() => runPurchase(paywallChapter)}>
+              {busy ? <ActivityIndicator color={colors.bgCard}/> :
+                <Text style={styles.buttonText}>{pendingVerification ? 'Checking with the store…' : `Unlock Course · ${priceLabel}`}</Text>}
+            </TouchableOpacity>
+            <TouchableOpacity accessibilityRole="button" disabled={busy} style={styles.restoreButton}
+              onPress={() => runRestore(paywallChapter)}>
+              <Text style={styles.backText}>Restore purchases</Text>
+            </TouchableOpacity>
+          </> : <Text style={styles.muted}>Store checkout is not configured in this build yet.</Text>}
+          {pendingVerification && <TouchableOpacity accessibilityRole="button" disabled={busy} style={styles.restoreButton}
+            onPress={() => verifyPending(paywallChapter)}>
+            <Text style={styles.backText}>Refresh access</Text>
+          </TouchableOpacity>}
+        </View>
+      </View>
+    </Modal>
   </SafeAreaView>;
 }
+
 const styles = StyleSheet.create({
   hero: { backgroundColor: colors.bgTinted, borderRadius: 24, padding: 22, gap: 8 },
   chapterCount: { color: colors.brandPrimary, fontSize: 14, fontWeight: '600' },
@@ -182,5 +309,24 @@ const styles = StyleSheet.create({
     paddingHorizontal: 18, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 10 },
   startButtonText: { color: colors.bgCard, fontWeight: '700', fontSize: 16 },
   chapterHeading: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'baseline' },
-  container: { flex: 1, backgroundColor: colors.bgPrimary }, back: { padding: 20 }, backText: { color: colors.brandPrimary, fontSize: 16 }, content: { width: '100%', maxWidth: 680, alignSelf: 'center', padding: 20, paddingBottom: 50 }, category: { color: colors.brandPrimary, fontSize: 11, fontWeight: '700', marginBottom: 10 }, description: { color: colors.textSecondary, lineHeight: 22, fontSize: 14, marginBottom: 8 }, card: { backgroundColor: colors.bgCard, padding: 20, borderRadius: 18, borderWidth: 1, borderColor: colors.borderSubtle, marginTop: 12 }, price: { fontSize: 24, fontWeight: 'bold', color: colors.brandPrimary, marginBottom: 10 }, access: { color: colors.brandPrimary, fontSize: 15, fontWeight: '600', marginBottom: 8 }, muted: { color: colors.textMuted, fontSize: 12, lineHeight: 20 }, button: { backgroundColor: colors.brandPrimary, borderRadius: 14, padding: 15, alignItems: 'center', marginTop: 18 }, buttonText: { color: colors.bgCard, fontWeight: 'bold' }, notice: { color: colors.textPrimary, lineHeight: 22, marginVertical: 12 }, error: { color: colors.coral, lineHeight: 22, marginVertical: 12 }, sectionTitle: { color: colors.textPrimary, fontSize: 22, fontWeight: '700', marginTop: 20, marginBottom: 12 }, lesson: { flexDirection: 'row', alignItems: 'center', gap: 13, backgroundColor: colors.bgCard, paddingVertical: 14, paddingHorizontal: 16, borderRadius: 14, borderWidth: 1, borderColor: colors.borderSubtle, marginBottom: 10 }, numberBadge: { width: 32, height: 32, borderRadius: 8, backgroundColor: colors.brandSoft, alignItems: 'center', justifyContent: 'center' }, number: { color: colors.brandPrimary, fontWeight: '700' }, lessonTitle: { color: colors.textPrimary, fontSize: 15, fontWeight: '600', marginBottom: 0 },
+  container: { flex: 1, backgroundColor: colors.bgPrimary }, back: { paddingVertical: 14, minHeight: 44, justifyContent: 'center' }, backText: { color: colors.brandPrimary, fontSize: 16, fontWeight: '600' }, content: { width: '100%', maxWidth: 680, alignSelf: 'center', padding: 20, paddingBottom: 50 }, category: { color: colors.brandPrimary, fontSize: 11, fontWeight: '700', marginBottom: 10 }, description: { color: colors.textSecondary, lineHeight: 22, fontSize: 14, marginBottom: 8 }, card: { backgroundColor: colors.bgCard, padding: 20, borderRadius: 18, borderWidth: 1, borderColor: colors.borderSubtle, marginTop: 12 }, price: { fontSize: 24, fontWeight: 'bold', color: colors.brandPrimary, marginBottom: 10 }, access: { color: colors.brandPrimary, fontSize: 15, fontWeight: '600', marginBottom: 8 }, muted: { color: colors.textMuted, fontSize: 12, lineHeight: 20 }, button: { backgroundColor: colors.brandPrimary, borderRadius: 14, minHeight: 50, padding: 15, alignItems: 'center', justifyContent: 'center', marginTop: 14 }, buttonText: { color: colors.bgCard, fontWeight: 'bold', fontSize: 15 }, notice: { color: colors.textPrimary, lineHeight: 22, marginVertical: 10 }, error: { color: colors.coral, lineHeight: 22, marginVertical: 10 }, sectionTitle: { color: colors.textPrimary, fontSize: 22, fontWeight: '700', marginTop: 20, marginBottom: 12 },
+  lesson: { flexDirection: 'row', alignItems: 'center', gap: 13, backgroundColor: colors.bgCard, paddingVertical: 14, paddingHorizontal: 16, borderRadius: 14, borderWidth: 1, borderColor: colors.borderSubtle, marginBottom: 10 },
+  lessonLocked: { opacity: 0.88 },
+  numberBadge: { width: 32, height: 32, borderRadius: 8, backgroundColor: colors.brandSoft, alignItems: 'center', justifyContent: 'center' }, number: { color: colors.brandPrimary, fontWeight: '700' }, lessonTitle: { color: colors.textPrimary, fontSize: 15, fontWeight: '600', marginBottom: 0 },
+  badgeRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  pill: { paddingHorizontal: 8, paddingVertical: 2, borderRadius: 999 },
+  freePill: { backgroundColor: '#E8F4E3' },
+  unlockedPill: { backgroundColor: colors.brandSoft },
+  lockedPill: { backgroundColor: '#F2EFEA' },
+  pillText: { fontSize: 11, fontWeight: '700' },
+  freeText: { color: '#366929' },
+  unlockedText: { color: colors.brandPrimary },
+  lockedText: { color: colors.textMuted },
+  paywallOverlay: { flex: 1, backgroundColor: 'rgba(0,0,0,0.45)', justifyContent: 'flex-end' },
+  paywallSheet: { backgroundColor: colors.bgCard, borderTopLeftRadius: 24, borderTopRightRadius: 24, padding: 24, gap: 8 },
+  paywallHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 },
+  lockBadge: { width: 40, height: 40, borderRadius: 12, backgroundColor: colors.brandSoft, alignItems: 'center', justifyContent: 'center' },
+  closeBtn: { minWidth: 44, minHeight: 44, alignItems: 'center', justifyContent: 'center' },
+  paywallTitle: { fontSize: 20, fontWeight: '700', color: colors.textPrimary },
+  restoreButton: { minHeight: 44, alignItems: 'center', justifyContent: 'center', marginTop: 6 },
 });

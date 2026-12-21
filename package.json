@@ -8,10 +8,10 @@
     "ios": "expo run:ios",
     "web": "expo start --web",
     "test": "node --test tests/pin.test.mjs tests/forumModeration.test.mjs admin-portal/tests/*.test.mjs admin-portal/functions/tests/domain.test.mjs tests/learning.test.mjs admin-portal/functions/tests/course-access.test.mjs admin-portal/functions/tests/purchase-webhook.test.mjs admin-portal/functions/tests/chapter-storage.test.mjs",
-    "test:security": "firebase emulators:exec --only firestore --project demo-orangeelixers \"node --test --test-concurrency=1 tests/firestore.rules.test.mjs admin-portal/functions/tests/api.test.mjs admin-portal/functions/tests/student-api.test.mjs\"",
+    "test:security": "firebase --config admin-portal/firebase.json emulators:exec --only firestore --project demo-orangeelixers \"node --test --test-concurrency=1 tests/firestore.rules.test.mjs admin-portal/functions/tests/api.test.mjs admin-portal/functions/tests/student-api.test.mjs\"",
     "admin:dev": "npm --prefix admin-portal run dev",
     "admin:build": "npm --prefix admin-portal run build",
-    "test:reviewer-storage": "firebase emulators:exec --only auth,firestore,storage --project demo-orangeelixirs \"node --test admin-portal/functions/tests/reviewer-storage.e2e.mjs\""
+    "test:reviewer-storage": "firebase --config admin-portal/firebase.json emulators:exec --only auth,firestore,storage --project demo-orangeelixers \"node --test admin-portal/functions/tests/reviewer-storage.e2e.mjs\""
   },
   "dependencies": {
     "@react-native-async-storage/async-storage": "2.2.0",

@@ -6,7 +6,7 @@ let env;
 const claims = (uid) => ({ email: `${uid}@example.com`, email_verified: true, name: uid, picture: null, firebase: { sign_in_provider: 'google.com' } });
 const profile = uid => ({ uid, email: `${uid}@example.com`, displayName: uid, photoURL: null, role: 'user', updatedAt: '2026-11-01' });
 const post = uid => ({ authorUid: uid, username: uid, photoURL: null, title: 'Question', preview: 'Please explain this concept', likes: 0, comments: 0, deleted: false, createdAt: '2026-11-01' });
-before(async () => { env = await initializeTestEnvironment({ projectId: 'demo-orangeelixers', firestore: { rules: readFileSync('firestore.rules', 'utf8') } }); });
+before(async () => { env = await initializeTestEnvironment({ projectId: 'demo-orangeelixers', firestore: { rules: readFileSync('admin-portal/firestore.rules', 'utf8') } }); });
 after(async () => { await env?.cleanup(); });
 beforeEach(async () => { await env.clearFirestore(); await env.withSecurityRulesDisabled(async ctx => {
   const db = ctx.firestore(); await setDoc(doc(db, 'users', 'alice'), profile('alice')); await setDoc(doc(db, 'users', 'bob'), profile('bob'));

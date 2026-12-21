@@ -4,7 +4,7 @@ import { onAuthStateChanged } from 'firebase/auth';
 import { LayoutDashboard, BookOpen, MessagesSquare, ShieldCheck, Users, Settings2, LogOut, Plus, ArrowUpRight, ArrowLeft, X, ChevronRight, Search, Check, UploadCloud, FileText, Play, Trash2, GripVertical, Menu, History, AlertCircle, LoaderCircle, RefreshCw, ArrowUp, ArrowDown } from 'lucide-react';
 import { auth, api, login, logout, configured } from './firebase';
 import { createDemoApi } from './demo';
-import { rupees, toPaise, blankCourse, dateLabel } from './model.mjs';
+import { rupees, toPaise, blankCourse, dateLabel, normalizeChapters, chapterCounts } from './model.mjs';
 import AccountDeletionPage from './AccountDeletionPage';
 import TesterAccess from './TesterAccess';
 import './style.css';
@@ -130,12 +130,69 @@ function Stat({ icon: Icon, label, value, text }) { return <section className="s
 function Loading() { return <div className="loading-inline"><LoaderCircle className="spin" size={22}/>Loading workspace…</div>; }
 
 function CourseEditor({ course, request, run, pending, session }) {
-  const [form, setForm] = useState(structuredClone(course)), [error, setError] = useState('');
+  const initialModules = normalizeChapters(course.modules);
+  const [form, setForm] = useState({ ...structuredClone(course), modules: initialModules }), [error, setError] = useState('');
+  const [revision, setRevision] = useState(course.revision || 0);
+  const [savedIds, setSavedIds] = useState(() => new Set(initialModules.map(m => m.id)));
   const [price, setPrice] = useState(course.plannedPricePaise == null ? '' : String(course.plannedPricePaise / 100));
   const [uploading, setUploading] = useState(null);
+  const [chapterBusy, setChapterBusy] = useState(false);
+  const [dragIndex, setDragIndex] = useState(null);
+  const counts = chapterCounts(form.modules);
   const change = (key, value) => setForm(old => ({ ...old, [key]: value }));
   const lesson = (index, key, value) => setForm(old => ({ ...old, modules: old.modules.map((m, i) => i === index ? { ...m, [key]: value } : m) }));
-  const move = (index, offset) => setForm(old => { const modules = [...old.modules]; [modules[index], modules[index + offset]] = [modules[index + offset], modules[index]]; return { ...old, modules }; });
+  const reorderTo = async (fromIndex, toIndex) => {
+    if (fromIndex === toIndex || toIndex < 0 || toIndex >= form.modules.length || chapterBusy) return;
+    const prevModules = form.modules;
+    const nextModules = [...prevModules];
+    const [moved] = nextModules.splice(fromIndex, 1);
+    nextModules.splice(toIndex, 0, moved);
+    const reindexed = nextModules.map((m, idx) => ({ ...m, order: idx }));
+    setForm(old => ({ ...old, modules: reindexed }));
+    const allSaved = Boolean(course.id) && reindexed.every(m => savedIds.has(m.id));
+    if (!allSaved) return;
+    setError('');
+    setChapterBusy(true);
+    try {
+      const res = await request(`/courses/${course.id}/chapters/reorder`, json('PUT', {
+        chapterIds: reindexed.map(m => m.id),
+        expectedRevision: revision,
+      }));
+      if (Number.isInteger(res?.revision)) setRevision(res.revision);
+      if (Array.isArray(res?.modules)) setForm(old => ({ ...old, modules: normalizeChapters(res.modules) }));
+    } catch (e) {
+      setForm(old => ({ ...old, modules: prevModules }));
+      setError(e.message || 'Could not reorder chapters. Changes were reverted.');
+    } finally {
+      setChapterBusy(false);
+    }
+  };
+  const toggleChapterAccess = async (index) => {
+    if (chapterBusy) return;
+    const prevModules = form.modules;
+    const target = prevModules[index];
+    const nextIsFree = !target.isFree;
+    setForm(old => ({
+      ...old,
+      modules: old.modules.map((m, i) => (i === index ? { ...m, isFree: nextIsFree } : m)),
+    }));
+    if (!course.id || !savedIds.has(target.id)) return;
+    setError('');
+    setChapterBusy(true);
+    try {
+      const res = await request(`/courses/${course.id}/chapters/${target.id}/access`, json('PUT', {
+        isFree: nextIsFree,
+        expectedRevision: revision,
+      }));
+      if (Number.isInteger(res?.revision)) setRevision(res.revision);
+      if (Array.isArray(res?.modules)) setForm(old => ({ ...old, modules: normalizeChapters(res.modules) }));
+    } catch (e) {
+      setForm(old => ({ ...old, modules: prevModules }));
+      setError(e.message || 'Could not update chapter access. Changes were reverted.');
+    } finally {
+      setChapterBusy(false);
+    }
+  };
   const upload = async (index, type, file) => {
     if (!file) return;
     setError(''); setUploading({ index, type, progress: 0 });
@@ -147,13 +204,15 @@ function CourseEditor({ course, request, run, pending, session }) {
     } catch (e) { setError(e.message || 'Upload failed. Please retry.'); } finally { setUploading(null); }
   };
   const save = async e => { e.preventDefault(); setError(''); try {
-    const data = { ...form, accessDays: Number(form.accessDays ?? 30), plannedPricePaise: price.trim() ? toPaise(price.trim()) : null, expectedRevision: course.revision || 0 };
+    const ordered = form.modules.map((m, idx) => ({ ...m, isFree: Boolean(m.isFree), order: idx }));
+    const data = { ...form, modules: ordered, accessDays: Number(form.accessDays ?? 30), plannedPricePaise: price.trim() ? toPaise(price.trim()) : null, expectedRevision: revision };
     const ok = await run(() => request(course.id ? `/courses/${course.id}` : '/courses', json(course.id ? 'PUT' : 'POST', data)).catch(e => { setError(e.message); throw e; }), 'Course saved. Existing purchase terms are unchanged.');
+    if (ok) setSavedIds(new Set(ordered.map(m => m.id)));
   } catch (e) { setError(e.message); } };
   return <div className="single-course">
-  <div className="page-heading"><div><h1>{course.title || 'Course setup'}</h1><p>Manage the course, pass, and PDF chapters.</p></div><Badge value={course.status}/></div>
+  <div className="page-heading"><div><h1>{course.title || 'Course setup'}</h1><p>Manage the course, pass, and PDF chapters · {counts.free} free · {counts.paid} paid chapters</p></div><Badge value={course.status}/></div>
   <div className="stats">
-    <Stat icon={BookOpen} label="PDF chapters" value={(course.modules || []).filter(chapter => chapter.pdfUrl).length} text="Saved in the course"/>
+    <Stat icon={BookOpen} label="PDF chapters" value={(form.modules || []).filter(chapter => chapter.pdfUrl).length} text={`${counts.free} free · ${counts.paid} paid chapters`}/>
     <Stat icon={History} label="Pass validity" value={(course.accessDays ?? 30) + ' days'} text="Access starts at purchase"/>
     <Stat icon={Settings2} label="Planned price" value={course.plannedPricePaise == null ? '—' : rupees(course.plannedPricePaise)} text="Checkout price is set by each store"/>
   </div>
@@ -173,7 +232,7 @@ function CourseEditor({ course, request, run, pending, session }) {
     <a href="https://appstoreconnect.apple.com/" target="_blank" rel="noreferrer">App Store Connect</a>
   </div>
 </section>
-<section className="panel course-settings-panel"><div className="section-head lessons-head"><div><h3>Chapters ({form.modules.length})</h3></div><button className="secondary" type="button" disabled={Boolean(uploading)} onClick={() => change('modules', [...form.modules, { id: crypto.randomUUID(), title: '', duration: '', videoUrl: '', pdfUrl: '' }])}><Plus size={15}/>Add chapter</button></div>{!form.modules.length && <p className="lesson-empty">Add the first chapter and upload its PDF.</p>}{form.modules.map((m, index) => <section className="lesson-editor" key={m.id}><div className="lesson-heading"><span className="lesson-number">{String(index + 1).padStart(2, '0')}</span><strong>Chapter {index + 1}</strong><div className="lesson-actions"><button className="icon" type="button" aria-label="Move chapter up" disabled={index === 0 || Boolean(uploading)} onClick={() => move(index, -1)}><ArrowUp size={16}/></button><button className="icon" type="button" aria-label="Move chapter down" disabled={index === form.modules.length - 1 || Boolean(uploading)} onClick={() => move(index, 1)}><ArrowDown size={16}/></button><button className="icon danger-text" type="button" aria-label="Remove chapter" disabled={Boolean(uploading)} onClick={() => change('modules', form.modules.filter((_, i) => i !== index))}><Trash2 size={16}/></button></div></div><div className="form-grid"><Field label="Chapter title"><input required maxLength={160} value={m.title} onChange={e => lesson(index, 'title', e.target.value)}/></Field></div><label className="upload-button"><FileText size={16}/>{m.pdfUrl ? 'Replace PDF' : 'Upload PDF'}<input type="file" accept="application/pdf" disabled={!session.media.pdf || Boolean(uploading)} onChange={e => upload(index, 'pdf', e.target.files?.[0])}/></label>{uploading?.index === index && <div className="upload-progress"><LoaderCircle size={15} className="spin"/>Uploading PDF · Keep this window open.</div>}</section>)}</section><div className="course-save">{course.id && <button type="button" className="danger-text" disabled={pending || Boolean(uploading)} onClick={async () => { if (window.confirm('Archive this course? Purchase and learning history will be preserved.')) { const ok = await run(() => request(`/courses/${course.id}`, json('DELETE', { expectedRevision: course.revision || 0 })), 'Course archived.'); } }}>Archive course</button>}<div className="footer-spacer"/><button className="primary" disabled={pending || Boolean(uploading)}>{pending ? 'Saving…' : 'Save course'}<Check size={16}/></button></div></form></div>;
+<section className="panel course-settings-panel"><div className="section-head lessons-head"><div><h3>Chapters ({form.modules.length})</h3><p className="chapter-summary">{counts.free} free · {counts.paid} paid chapters{chapterBusy ? ' · Saving chapter order…' : ''}</p></div><button className="secondary" type="button" disabled={Boolean(uploading) || chapterBusy} onClick={() => change('modules', [...form.modules, { id: crypto.randomUUID(), title: '', duration: '', videoUrl: '', pdfUrl: '', isFree: false, order: form.modules.length }])}><Plus size={15}/>Add chapter</button></div>{!form.modules.length && <p className="lesson-empty">Add the first chapter and upload its PDF.</p>}{form.modules.map((m, index) => <section className={`lesson-editor ${dragIndex === index ? 'dragging' : ''}`} key={m.id} draggable={!uploading && !chapterBusy} onDragStart={() => setDragIndex(index)} onDragOver={e => e.preventDefault()} onDrop={() => { const from = dragIndex; setDragIndex(null); if (from !== null) reorderTo(from, index); }} onDragEnd={() => setDragIndex(null)}><div className="lesson-heading"><GripVertical size={15} className="drag-handle-icon"/><span className="lesson-number">{String(index + 1).padStart(2, '0')}</span><strong>Chapter {index + 1}</strong><span className={`badge ${m.isFree ? 'free' : 'paid'}`}><span/>{m.isFree ? 'FREE' : 'PAID'}</span><button type="button" className="chapter-toggle" disabled={Boolean(uploading) || chapterBusy} onClick={() => toggleChapterAccess(index)}>{m.isFree ? 'Set Paid' : 'Set Free'}</button><div className="lesson-actions"><button className="icon" type="button" aria-label="Move chapter up" disabled={index === 0 || Boolean(uploading) || chapterBusy} onClick={() => reorderTo(index, index - 1)}><ArrowUp size={16}/></button><button className="icon" type="button" aria-label="Move chapter down" disabled={index === form.modules.length - 1 || Boolean(uploading) || chapterBusy} onClick={() => reorderTo(index, index + 1)}><ArrowDown size={16}/></button><button className="icon danger-text" type="button" aria-label="Remove chapter" disabled={Boolean(uploading) || chapterBusy} onClick={() => change('modules', form.modules.filter((_, i) => i !== index).map((ch, idx) => ({ ...ch, order: idx })))}><Trash2 size={16}/></button></div></div><div className="form-grid"><Field label="Chapter title"><input required maxLength={160} value={m.title} onChange={e => lesson(index, 'title', e.target.value)}/></Field></div><label className="upload-button"><FileText size={16}/>{m.pdfUrl ? 'Replace PDF' : 'Upload PDF'}<input type="file" accept="application/pdf" disabled={!session.media.pdf || Boolean(uploading)} onChange={e => upload(index, 'pdf', e.target.files?.[0])}/></label>{uploading?.index === index && <div className="upload-progress"><LoaderCircle size={15} className="spin"/>Uploading PDF · Keep this window open.</div>}</section>)}</section><div className="course-save">{course.id && <button type="button" className="danger-text" disabled={pending || Boolean(uploading) || chapterBusy} onClick={async () => { if (window.confirm('Archive this course? Purchase and learning history will be preserved.')) { const ok = await run(() => request(`/courses/${course.id}`, json('DELETE', { expectedRevision: revision })), 'Course archived.'); } }}>Archive course</button>}<div className="footer-spacer"/><button className="primary" disabled={pending || Boolean(uploading) || chapterBusy}>{pending ? 'Saving…' : 'Save course'}<Check size={16}/></button></div></form></div>;
 }
 
 function Discussion({ post, close, request, run, pending, version, setAction }) {

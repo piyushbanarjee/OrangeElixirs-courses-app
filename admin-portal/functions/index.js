@@ -6,7 +6,7 @@ import { onRequest } from 'firebase-functions/v2/https';
 import { onSchedule } from 'firebase-functions/v2/scheduler';
 import { processDueAccountDeletions } from './account-deletion.mjs';
 import { onDocumentCreated } from 'firebase-functions/v2/firestore';
-import { defineSecret, defineString } from 'firebase-functions/params';
+import { defineString } from 'firebase-functions/params';
 import { createApi } from './api.mjs';
 import { createChapterStorage } from './chapter-storage.mjs';
 import { handleReplyCreated } from './notifications.mjs';
@@ -57,11 +57,10 @@ export const completeAccountDeletions = deletionWorkerEnabled ? onSchedule({
 function configurePurchaseWebhook() {
   const appleProduct = defineString('APPLE_PASS_PRODUCT_ID');
   const googleProduct = defineString('GOOGLE_PASS_PRODUCT_ID');
-  const revenueCatSecret = defineSecret('REVENUECAT_WEBHOOK_SECRET');
   return onRequest({
-    region: 'asia-south1', maxInstances: 3, timeoutSeconds: 30, secrets: [revenueCatSecret],
+    region: 'asia-south1', maxInstances: 3, timeoutSeconds: 30,
   }, (req, res) => createPurchaseWebhook({
-    db, secret: revenueCatSecret.value(), courseId,
+    db, secret: process.env.REVENUECAT_WEBHOOK_SECRET, courseId,
     products: { APP_STORE: appleProduct.value(), PLAY_STORE: googleProduct.value() },
   })(req, res));
 }

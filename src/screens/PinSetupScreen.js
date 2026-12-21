@@ -8,6 +8,7 @@ import {
 import { auth } from '../config/firebase';
 import { pinStore } from '../security/pin';
 import { canChangePin, finishPinChange, unlockSession } from '../security/session';
+import { identifyPurchases } from '../services/purchases';
 import { colors } from '../theme/colors';
 
 export default function PinSetupScreen({ navigation }) {
@@ -62,6 +63,7 @@ export default function PinSetupScreen({ navigation }) {
                 if (!active) return;
                 finishPinChange();
                 unlockSession(uid);
+                identifyPurchases(uid).catch(() => {});
                 navigation.reset({ index: 0, routes: [{ name: 'Main' }] });
               } catch (err) {
                 console.error('Error saving PIN:', err);

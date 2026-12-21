@@ -2,7 +2,22 @@
 const stamp = new Date().toISOString();
 const seed = {
   courses: [
-    { id: 'sample-1', title: 'The foundations of investing', category: 'FOUNDATION', description: 'Build confidence with the essentials of saving, investing, and making informed decisions.', plannedPricePaise: 200000, accessDays: 30, status: 'published', playProductId: 'foundations', revision: 1, modules: [{ id: 'lesson-1', title: 'Start with your financial goals', duration: '12 min', pdfUrl: 'https://example.com/chapter.pdf' }], createdAt: stamp },
+    {
+      id: 'sample-1',
+      title: 'The foundations of investing',
+      category: 'FOUNDATION',
+      description: 'Build confidence with the essentials of saving, investing, and making informed decisions.',
+      plannedPricePaise: 200000,
+      accessDays: 30,
+      status: 'published',
+      playProductId: 'foundations',
+      revision: 1,
+      modules: [
+        { id: 'lesson-1', title: 'Start with your financial goals', duration: '12 min', pdfUrl: 'https://example.com/chapter-1.pdf', isFree: true, order: 0 },
+        { id: 'lesson-2', title: 'Asset allocation & risk balance', duration: '18 min', pdfUrl: 'https://example.com/chapter-2.pdf', isFree: false, order: 1 },
+      ],
+      createdAt: stamp,
+    },
   ],
   users: [{ id: 'student-1', displayName: 'Aarav Sharma', email: 'aarav@example.com', updatedAt: stamp }, { id: 'student-2', displayName: 'Meera Patel', email: 'meera@example.com', updatedAt: stamp }],
   reports: [{ id: 'report-1', postId: 'post-1', targetId: 'comment-1', type: 'reply', reportedUsername: 'Aarav Sharma', reportedUserEmail: 'aarav@example.com', content: 'A reply was flagged by a community member.', reason: 'Off-topic and disrespectful', status: 'open', createdAt: stamp }],
@@ -29,8 +44,24 @@ export function createDemoApi() {
       return { items: list, next: null };
     }
     if (parts[0] === 'courses') {
-      if (method === 'POST') data.courses.push({ ...body, id: crypto.randomUUID(), revision: 1 });
-      else { const index = data.courses.findIndex(c => c.id === parts[1]); if (method === 'DELETE') data.courses[index].status = 'archived'; else data.courses[index] = { ...data.courses[index], ...body, revision: data.courses[index].revision + 1 }; }
+      if (method === 'POST') {
+        data.courses.push({ ...body, id: crypto.randomUUID(), revision: 1 });
+      } else if (parts[2] === 'chapters' && parts[3] === 'reorder') {
+        const course = data.courses.find(c => c.id === parts[1]);
+        const byId = new Map(course.modules.map(m => [m.id, m]));
+        course.modules = body.chapterIds.map((cid, idx) => ({ ...byId.get(cid), order: idx }));
+        course.revision += 1;
+        return { ok: true, revision: course.revision, modules: structuredClone(course.modules) };
+      } else if (parts[2] === 'chapters' && parts[4] === 'access') {
+        const course = data.courses.find(c => c.id === parts[1]);
+        course.modules = course.modules.map(m => (m.id === parts[3] ? { ...m, isFree: Boolean(body.isFree) } : m));
+        course.revision += 1;
+        return { ok: true, revision: course.revision, modules: structuredClone(course.modules) };
+      } else {
+        const index = data.courses.findIndex(c => c.id === parts[1]);
+        if (method === 'DELETE') data.courses[index].status = 'archived';
+        else data.courses[index] = { ...data.courses[index], ...body, revision: data.courses[index].revision + 1 };
+      }
     }
     if (parts[0] === 'staff') { if (method === 'POST') data.staff.push({ id: crypto.randomUUID(), email: body.email, role: 'admin', active: true }); else data.staff.find(s => s.id === parts[1]).active = false; }
     if (parts[0] === 'reports') { const report = data.reports.find(r => r.id === parts[1]); report.status = 'resolved'; report.resolution = body.note; }

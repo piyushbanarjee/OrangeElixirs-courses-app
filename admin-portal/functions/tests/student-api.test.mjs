@@ -248,6 +248,29 @@ describe('Student learning service', { skip: !process.env.FIRESTORE_EMULATOR_HOS
     assert.equal((await db.doc('forum_posts/' + postId).get()).data().deleted, true);
   });
 
+  test('free chapters are accessible without purchase while paid chapters remain server-gated and ordered', async () => {
+    await db.doc('courses/course').set({
+      title: 'Markets', category: 'FOUNDATION', description: 'Learn', pricePaise: 200000, accessDays: 22, status: 'published',
+      modules: [
+        { id: 'paid', title: 'Paid chapter', order: 1, isFree: false, pdfUrl: 'https://storage.example.com/paid.pdf' },
+        { id: 'free', title: 'Free intro', order: 0, isFree: true, pdfUrl: 'https://storage.example.com/free.pdf' },
+      ],
+    });
+    const details = await as('get', '/courses/course').expect(200);
+    assert.deepEqual(details.body.course.modules.map(m => [m.id, m.isFree, m.order, m.locked]), [
+      ['free', true, 0, false],
+      ['paid', false, 1, true],
+    ]);
+    const freeMedia = await as('get', '/courses/course/modules/free/media?kind=pdf').expect(200);
+    assert.match(freeMedia.body.pdfUrl, /free\.pdf\?token=signed/);
+    await as('post', '/courses/course/progress').send({ moduleId: 'free' }).expect(200);
+    await as('get', '/courses/course/modules/paid/media?kind=pdf').expect(403);
+    await as('post', '/courses/course/progress').send({ moduleId: 'paid' }).expect(403);
+    await enroll();
+    const paidMedia = await as('get', '/courses/course/modules/paid/media?kind=pdf').expect(200);
+    assert.match(paidMedia.body.pdfUrl, /paid\.pdf\?token=signed/);
+  });
+
   test('account deletion purges Firestore data and tester grants even when Auth user is already missing', async () => {
     const auth = {
       verifyIdToken: async () => ({ uid: 'ghost', email_verified: true, auth_time: clock / 1000, firebase: { sign_in_provider: 'google.com' } }),

@@ -78,6 +78,35 @@ describe('Admin API authorization and transactions', { skip: !process.env.FIREST
     assert.equal((await db.doc('reports/report').get()).data().status, 'resolved');
     assert.equal((await db.collection('admin_audit').get()).size, 2);
   });
+  test('owner can toggle chapter free/paid access and reorder chapters atomically', async () => {
+    const withChapters = {
+      ...draft(),
+      modules: [
+        { id: 'ch1', title: 'Chapter 1', pdfUrl: 'https://notes.example.com/1.pdf', isFree: false, order: 0 },
+        { id: 'ch2', title: 'Chapter 2', pdfUrl: 'https://notes.example.com/2.pdf', isFree: false, order: 1 },
+      ],
+    };
+    const created = await as('post', '/courses').send(withChapters).expect(201);
+    const courseId = created.body.id;
+
+    await as('put', `/courses/${courseId}/chapters/ch1/access`, 'mod').send({ isFree: true }).expect(403);
+    const toggled = await as('put', `/courses/${courseId}/chapters/ch1/access`).send({ isFree: true, expectedRevision: 1 }).expect(200);
+    assert.equal(toggled.body.revision, 2);
+    assert.equal(toggled.body.modules.find(m => m.id === 'ch1').isFree, true);
+
+    await as('put', `/courses/${courseId}/chapters/reorder`).send({ chapterIds: ['ch2', 'ch1'], expectedRevision: 1 }).expect(409);
+    const reordered = await as('put', `/courses/${courseId}/chapters/reorder`).send({ chapterIds: ['ch2', 'ch1'], expectedRevision: 2 }).expect(200);
+    assert.deepEqual(reordered.body.modules.map(m => [m.id, m.order, m.isFree]), [
+      ['ch2', 0, false],
+      ['ch1', 1, true],
+    ]);
+    const saved = (await db.doc(`courses/${courseId}`).get()).data();
+    assert.deepEqual(saved.modules.map(m => [m.id, m.order, m.isFree]), [
+      ['ch2', 0, false],
+      ['ch1', 1, true],
+    ]);
+  });
+
   test('reply notifications and comment counts are idempotent across trigger retries', async () => {
     const event = { params: { postId: 'post', commentId: 'comment' }, data: { data: () => ({ authorUid: 'mod', authorEmail: 'mod@example.com', username: 'Orange Elixirs', official: true }) } };
     await handleReplyCreated(db, event); await handleReplyCreated(db, event);

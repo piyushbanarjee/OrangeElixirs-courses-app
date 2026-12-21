@@ -5,9 +5,11 @@ import { auth } from '../config/firebase';
 import { confirmAccountIdentity, linkIdentity } from '../services/accountIdentity';
 import { studentApi } from '../services/studentApi';
 import { lockSession } from '../security/session';
+import { resetPurchases } from '../services/purchases';
 import { StudioButton, StudioScreen, studioStyles } from '../components/StudioScreen';
 
 async function leaveAccount(navigation) {
+  await resetPurchases();
   await signOut(auth);
   lockSession();
   navigation.reset({ index: 0, routes: [{ name: 'SignUp' }] });

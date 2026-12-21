@@ -20,14 +20,14 @@ The Android interface keeps the orange/white theme and four bottom tabs. Courses
 3. Deploy the backend first:
 
 ```powershell
-npx firebase deploy --only functions:admin-portal
+npx firebase --config admin-portal/firebase.json deploy --only functions:admin-portal
 ```
 
 4. The app defaults to `https://asia-south1-<firebase-project-id>.cloudfunctions.net/studentApi`. Override `EXPO_PUBLIC_STUDENT_API_URL` only if using another region or an emulator. Keep the base URL free of a trailing operation path.
 5. Verify the new app against that backend, then coordinate rollout of the new Firestore rules and client. The old app directly reads courses and writes progress; these operations are intentionally denied by the new rules. Do not deploy the stricter rules alone and expect an old installed client to keep working.
 
 ```powershell
-npx firebase deploy --only firestore:rules
+npx firebase --config admin-portal/firebase.json deploy --only firestore:rules
 ```
 
 6. Verify on an Android device: Google/Apple/PIN sign-in, PDF notes, leaving and returning to a chapter, app backgrounding, expiry while reading, history after expiry, and reply notifications.

@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
@@ -62,6 +62,7 @@ const formatRelativeTime = (createdAt, fallback) => {
 export default function ForumScreen({ route, navigation }) {
   const [posts, setPosts] = useState([]);
   const [extraPosts, setExtraPosts] = useState([]);
+  const [searchResults, setSearchResults] = useState(null);
   const [lastPostDoc, setLastPostDoc] = useState(null);
   const [hasMorePosts, setHasMorePosts] = useState(false);
   const [loadingMorePosts, setLoadingMorePosts] = useState(false);
@@ -97,13 +98,24 @@ export default function ForumScreen({ route, navigation }) {
   const [reportReason, setReportReason] = useState('');
   const [submittingReport, setSubmittingReport] = useState(false);
 
+  const hasPagedPostsRef = useRef(false);
+  const hasPagedCommentsRef = useRef(false);
+  const checkedPostLikesRef = useRef(new Set());
+  const checkedCommentLikesRef = useRef(new Set());
+
   useEffect(() => {
     const showSub = Keyboard.addListener(Platform.OS === 'ios' ? 'keyboardWillShow' : 'keyboardDidShow', e => setKeyboardHeight(e.endCoordinates.height));
     const hideSub = Keyboard.addListener(Platform.OS === 'ios' ? 'keyboardWillHide' : 'keyboardDidHide', () => setKeyboardHeight(0));
     return () => { showSub.remove(); hideSub.remove(); };
   }, []);
 
-  useEffect(() => onAuthStateChanged(auth, user => setCurrentUser(user)), []);
+  useEffect(() => onAuthStateChanged(auth, user => {
+    setCurrentUser(user);
+    checkedPostLikesRef.current = new Set();
+    checkedCommentLikesRef.current = new Set();
+    setLikedPostIds(new Set());
+    setLikedCommentIds(new Set());
+  }), []);
 
   const allPosts = React.useMemo(() => {
     const merged = new Map();
@@ -159,12 +171,53 @@ export default function ForumScreen({ route, navigation }) {
     ]);
   };
 
+  useEffect(() => {
+    const q = search.trim();
+    if (!q || !currentUser) {
+      setSearchResults(null);
+      return;
+    }
+    let active = true;
+    const timer = setTimeout(() => {
+      studentApi('/forum/posts?q=' + encodeURIComponent(q))
+        .then(res => { if (active) setSearchResults(res.items || []); })
+        .catch(() => {});
+    }, 250);
+    return () => { active = false; clearTimeout(timer); };
+  }, [search, currentUser]);
+
   const q = search.trim().toLowerCase();
-  const filteredPosts = allPosts.filter(post =>
+  const basePosts = searchResults !== null ? searchResults : allPosts;
+  const filteredPosts = basePosts.filter(post =>
     post.deleted !== true &&
     !blocked.has(post.authorUid) &&
     ((post.title || '').toLowerCase().includes(q) || (post.username || '').toLowerCase().includes(q))
   );
+
+  useEffect(() => {
+    if (!currentUser?.uid || !filteredPosts.length) return;
+    const pending = filteredPosts
+      .map(p => p.id)
+      .filter(id => !checkedPostLikesRef.current.has(id));
+    if (!pending.length) return;
+    pending.forEach(id => checkedPostLikesRef.current.add(id));
+    let active = true;
+    Promise.all(pending.map(async id => {
+      const snap = await getDoc(doc(db, 'forum_posts', id, 'likes', currentUser.uid)).catch(() => null);
+      return snap?.exists() ? id : null;
+    })).then(hits => {
+      if (!active) return;
+      const valid = hits.filter(Boolean);
+      if (valid.length) {
+        setLikedPostIds(prev => {
+          const next = new Set(prev);
+          valid.forEach(id => next.add(id));
+          return next;
+        });
+      }
+    });
+    return () => { active = false; };
+  }, [currentUser?.uid, filteredPosts]);
 
   useEffect(() => {
     if (!currentUser?.uid) return;
@@ -186,14 +239,16 @@ export default function ForumScreen({ route, navigation }) {
 
   useEffect(() => {
     if (!currentUser) { setLoading(false); setRefreshing(false); return; }
+    hasPagedPostsRef.current = false;
     const postsQuery = query(collection(db, 'forum_posts'), orderBy('createdAt', 'desc'), limit(POST_PAGE_SIZE + 1));
     return onSnapshot(postsQuery,
       querySnapshot => {
         const docs = querySnapshot.docs.slice(0, POST_PAGE_SIZE);
         setPosts(docs.map(d => ({ id: d.id, ...d.data() })));
-        setExtraPosts([]);
-        setLastPostDoc(docs.at(-1) || null);
-        setHasMorePosts(querySnapshot.docs.length > POST_PAGE_SIZE);
+        if (!hasPagedPostsRef.current) {
+          setLastPostDoc(docs.at(-1) || null);
+          setHasMorePosts(querySnapshot.docs.length > POST_PAGE_SIZE);
+        }
         setLoading(false);
         setRefreshing(false);
       },
@@ -207,17 +262,24 @@ export default function ForumScreen({ route, navigation }) {
 
   const handleRefresh = useCallback(() => {
     setRefreshing(true);
+    setExtraPosts([]);
+    hasPagedPostsRef.current = false;
     setReloadTick(t => t + 1);
   }, []);
 
   const loadMorePosts = async () => {
     if (!lastPostDoc || loadingMorePosts) return;
     setLoadingMorePosts(true);
+    hasPagedPostsRef.current = true;
     try {
       const nextQuery = query(collection(db, 'forum_posts'), orderBy('createdAt', 'desc'), startAfter(lastPostDoc), limit(POST_PAGE_SIZE + 1));
       const snap = await getDocs(nextQuery);
       const docs = snap.docs.slice(0, POST_PAGE_SIZE);
-      setExtraPosts(old => [...old, ...docs.map(d => ({ id: d.id, ...d.data() }))]);
+      setExtraPosts(old => {
+        const byId = new Map(old.map(p => [p.id, p]));
+        for (const d of docs) byId.set(d.id, { id: d.id, ...d.data() });
+        return [...byId.values()];
+      });
       setLastPostDoc(docs.at(-1) || null);
       setHasMorePosts(snap.docs.length > POST_PAGE_SIZE);
     } catch (error) {
@@ -228,8 +290,17 @@ export default function ForumScreen({ route, navigation }) {
   };
 
   useEffect(() => {
-    if (!selectedPost) { setComments([]); setExtraComments([]); setLastCommentDoc(null); setHasMoreComments(false); return; }
+    if (!selectedPost) {
+      setComments([]);
+      setExtraComments([]);
+      setLastCommentDoc(null);
+      setHasMoreComments(false);
+      hasPagedCommentsRef.current = false;
+      return;
+    }
     setLoadingComments(true);
+    hasPagedCommentsRef.current = false;
+    setExtraComments([]);
     const commentsQuery = query(
       collection(db, 'forum_posts', selectedPost.id, 'comments'),
       orderBy('createdAt', 'asc'),
@@ -239,9 +310,10 @@ export default function ForumScreen({ route, navigation }) {
       querySnapshot => {
         const docs = querySnapshot.docs.slice(0, COMMENT_PAGE_SIZE);
         setComments(docs.map(d => ({ id: d.id, ...d.data() })));
-        setExtraComments([]);
-        setLastCommentDoc(docs.at(-1) || null);
-        setHasMoreComments(querySnapshot.docs.length > COMMENT_PAGE_SIZE);
+        if (!hasPagedCommentsRef.current) {
+          setLastCommentDoc(docs.at(-1) || null);
+          setHasMoreComments(querySnapshot.docs.length > COMMENT_PAGE_SIZE);
+        }
         setLoadingComments(false);
       },
       error => {
@@ -254,6 +326,7 @@ export default function ForumScreen({ route, navigation }) {
   const loadMoreComments = async () => {
     if (!selectedPost || !lastCommentDoc || loadingMoreComments) return;
     setLoadingMoreComments(true);
+    hasPagedCommentsRef.current = true;
     try {
       const nextQuery = query(
         collection(db, 'forum_posts', selectedPost.id, 'comments'),
@@ -263,7 +336,11 @@ export default function ForumScreen({ route, navigation }) {
       );
       const snap = await getDocs(nextQuery);
       const docs = snap.docs.slice(0, COMMENT_PAGE_SIZE);
-      setExtraComments(old => [...old, ...docs.map(d => ({ id: d.id, ...d.data() }))]);
+      setExtraComments(old => {
+        const byId = new Map(old.map(c => [c.id, c]));
+        for (const d of docs) byId.set(d.id, { id: d.id, ...d.data() });
+        return [...byId.values()];
+      });
       setLastCommentDoc(docs.at(-1) || null);
       setHasMoreComments(snap.docs.length > COMMENT_PAGE_SIZE);
     } catch (error) {
@@ -276,9 +353,34 @@ export default function ForumScreen({ route, navigation }) {
   const allComments = React.useMemo(() => {
     const merged = new Map();
     for (const c of comments) merged.set(c.id, c);
-    for (const c of extraComments) if (!merged.has(c.id)) merged.set(c.id, c);
+    for (const c of extraComments) merged.set(c.id, c);
     return [...merged.values()];
   }, [comments, extraComments]);
+
+  useEffect(() => {
+    if (!currentUser?.uid || !selectedPost?.id || !allComments.length) return;
+    const pending = allComments
+      .map(c => c.id)
+      .filter(id => !checkedCommentLikesRef.current.has(`${selectedPost.id}:${id}`));
+    if (!pending.length) return;
+    pending.forEach(id => checkedCommentLikesRef.current.add(`${selectedPost.id}:${id}`));
+    let active = true;
+    Promise.all(pending.map(async id => {
+      const snap = await getDoc(doc(db, 'forum_posts', selectedPost.id, 'comments', id, 'likes', currentUser.uid)).catch(() => null);
+      return snap?.exists() ? id : null;
+    })).then(hits => {
+      if (!active) return;
+      const valid = hits.filter(Boolean);
+      if (valid.length) {
+        setLikedCommentIds(prev => {
+          const next = new Set(prev);
+          valid.forEach(id => next.add(id));
+          return next;
+        });
+      }
+    });
+    return () => { active = false; };
+  }, [currentUser?.uid, selectedPost?.id, allComments]);
 
   const getThreadedComments = () => {
     const map = {};
@@ -348,6 +450,7 @@ export default function ForumScreen({ route, navigation }) {
       { text: 'Delete', style: 'destructive', onPress: async () => {
         try {
           await studentApiRequest(`/forum/posts/${encodeURIComponent(activePost.id)}/comments/${encodeURIComponent(comment.id)}`, 'DELETE');
+          setExtraComments(old => old.map(c => (c.id === comment.id ? { ...c, deleted: true, text: '[deleted]' } : c)));
         } catch (err) {
           Alert.alert('Delete Failed', err.message);
         }
@@ -378,6 +481,7 @@ export default function ForumScreen({ route, navigation }) {
         if (result.liked) next.add(comment.id); else next.delete(comment.id);
         return next;
       });
+      setExtraComments(old => old.map(c => (c.id === comment.id ? { ...c, likes: result.likes } : c)));
     } catch (err) {
       Alert.alert('Action Failed', err.message);
     }
@@ -393,10 +497,26 @@ export default function ForumScreen({ route, navigation }) {
     }
     setSubmittingComment(true);
     try {
-      await studentApi(`/forum/posts/${encodeURIComponent(activePost.id)}/comments`, {
+      const created = await studentApi(`/forum/posts/${encodeURIComponent(activePost.id)}/comments`, {
         text,
         ...(replyingTo ? { parentId: replyingTo.id } : {}),
       });
+      if (created?.id) {
+        setExtraComments(old => [
+          ...old,
+          {
+            id: created.id,
+            authorUid: currentUser.uid,
+            username: currentUser.displayName || 'Active Student',
+            photoURL: currentUser.photoURL || null,
+            text,
+            likes: 0,
+            deleted: false,
+            createdAt: new Date().toISOString(),
+            ...(replyingTo ? { parentId: replyingTo.id, replyToUsername: replyingTo.username } : {}),
+          },
+        ]);
+      }
       setNewCommentText('');
       setReplyingTo(null);
     } catch (err) {
@@ -514,7 +634,7 @@ export default function ForumScreen({ route, navigation }) {
           refreshing={refreshing}
           ListEmptyComponent={<Text style={styles.noPostsText}>No discussions yet. Start the conversation!</Text>}
           ListFooterComponent={
-            hasMorePosts ? (
+            searchResults === null && hasMorePosts ? (
               <TouchableOpacity accessibilityRole="button" style={styles.loadMoreBtn}
                 disabled={loadingMorePosts} onPress={loadMorePosts}>
                 <Text style={styles.loadMoreText}>{loadingMorePosts ? 'Loading discussions…' : 'Load older discussions'}</Text>

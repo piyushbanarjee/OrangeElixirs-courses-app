@@ -1,10 +1,77 @@
 import { FieldValue } from 'firebase-admin/firestore';
+import { createSign } from 'node:crypto';
 import { requireValue } from './domain.mjs';
 import { testerEmail, testerGrantRef } from './tester-grants.mjs';
 
 const DAY_MS = 86400000;
 
-export function createDeletionRequests({ db, auth, now = Date.now }) {
+export function createAppleTokenManager({
+  clientId = process.env.APPLE_CLIENT_ID || '',
+  teamId = process.env.APPLE_TEAM_ID || '',
+  keyId = process.env.APPLE_KEY_ID || '',
+  privateKey = (process.env.APPLE_PRIVATE_KEY || '').replace(/\\n/g, '\n'),
+  clientSecret = process.env.APPLE_CLIENT_SECRET || '',
+  request = fetch,
+  now = Date.now,
+} = {}) {
+  function resolveSecret() {
+    if (clientSecret) return clientSecret;
+    if (!clientId || !teamId || !keyId || !privateKey) return '';
+    const iat = Math.floor(now() / 1000);
+    const header = Buffer.from(JSON.stringify({ alg: 'ES256', kid: keyId })).toString('base64url');
+    const claims = Buffer.from(JSON.stringify({
+      iss: teamId,
+      iat,
+      exp: iat + 300,
+      aud: 'https://appleid.apple.com',
+      sub: clientId,
+    })).toString('base64url');
+    const payload = `${header}.${claims}`;
+    const signature = createSign('SHA256').update(payload).sign({ key: privateKey, dsaEncoding: 'ieee-p1363' }).toString('base64url');
+    return `${payload}.${signature}`;
+  }
+
+  return {
+    configured: Boolean(clientId && (clientSecret || (teamId && keyId && privateKey))),
+    async exchangeCode(code) {
+      const secret = resolveSecret();
+      if (!clientId || !secret || !code) return null;
+      const body = new URLSearchParams({
+        client_id: clientId,
+        client_secret: secret,
+        code,
+        grant_type: 'authorization_code',
+      });
+      const response = await request('https://appleid.apple.com/auth/token', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: body.toString(),
+      });
+      if (!response.ok) throw new Error('Apple token exchange failed.');
+      const data = await response.json();
+      return data?.refresh_token || null;
+    },
+    async revokeToken(refreshToken) {
+      const secret = resolveSecret();
+      if (!clientId || !secret || !refreshToken) return false;
+      const body = new URLSearchParams({
+        client_id: clientId,
+        client_secret: secret,
+        token: refreshToken,
+        token_type_hint: 'refresh_token',
+      });
+      const response = await request('https://appleid.apple.com/auth/revoke', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: body.toString(),
+      });
+      if (!response.ok) throw new Error('Apple token revocation failed.');
+      return true;
+    },
+  };
+}
+
+export function createDeletionRequests({ db, auth, appleTokens, exchangeAppleCode, now = Date.now }) {
   function requireRecent(identity, time) {
     requireValue(identity.course_reviewer !== true, 'Use your personal account.', 403);
     requireValue(Number.isFinite(identity.auth_time) && identity.auth_time * 1000 <= time + 30000 &&
@@ -17,6 +84,13 @@ export function createDeletionRequests({ db, auth, now = Date.now }) {
       requireRecent(identity, time);
       const { uid } = identity;
       await auth.getUser(uid);
+      let appleRefreshToken = null;
+      if (typeof appleAuthorizationCode === 'string' && appleAuthorizationCode) {
+        const exchange = exchangeAppleCode || (appleTokens?.configured ? appleTokens.exchangeCode : null);
+        if (typeof exchange === 'function') {
+          appleRefreshToken = await exchange(appleAuthorizationCode);
+        }
+      }
       const marker = db.doc('account_deletions/' + uid);
       return db.runTransaction(async tx => {
         const [request, staff] = await tx.getAll(marker, db.doc('staff/' + uid));
@@ -33,7 +107,7 @@ export function createDeletionRequests({ db, auth, now = Date.now }) {
           requestedAtMs: time,
           authTime: identity.auth_time,
           deleteAfterMs,
-          ...(typeof appleAuthorizationCode === 'string' && appleAuthorizationCode ? { appleAuthorizationCode } : {}),
+          ...(appleRefreshToken ? { appleRefreshToken } : {}),
         });
         return { deleteAfter: new Date(deleteAfterMs).toISOString() };
       });
@@ -55,7 +129,7 @@ export function createDeletionRequests({ db, auth, now = Date.now }) {
   };
 }
 
-export async function processDueAccountDeletions({ db, auth, revokeAppleToken, now = Date.now, logger = console }) {
+export async function processDueAccountDeletions({ db, auth, appleTokens, revokeAppleToken, now = Date.now, logger = console }) {
   const due = await db.collection('account_deletions').where('deleteAfterMs', '<=', now()).limit(10).get();
   for (const request of due.docs) {
     const claimed = await db.runTransaction(async tx => {
@@ -72,7 +146,8 @@ export async function processDueAccountDeletions({ db, auth, revokeAppleToken, n
     });
     if (!claimed) continue;
     try {
-      await purgeAccount({ db, auth, uid: request.id, appleAuthorizationCode: claimed.appleAuthorizationCode, revokeAppleToken });
+      const revoker = revokeAppleToken || (appleTokens?.configured ? appleTokens.revokeToken : null);
+      await purgeAccount({ db, auth, uid: request.id, appleRefreshToken: claimed.appleRefreshToken, revokeAppleToken: revoker });
       await request.ref.set({ status: 'completed', completedAtMs: now() });
     } catch (error) {
       logger.error('Scheduled account deletion needs retry', { code: error.code || 'unknown' });
@@ -81,7 +156,7 @@ export async function processDueAccountDeletions({ db, auth, revokeAppleToken, n
   }
 }
 
-async function purgeAccount({ db, auth, uid, appleAuthorizationCode, revokeAppleToken }) {
+async function purgeAccount({ db, auth, uid, appleRefreshToken, revokeAppleToken }) {
   let account = null;
   try {
     account = await auth.getUser(uid);
@@ -97,8 +172,8 @@ async function purgeAccount({ db, auth, uid, appleAuthorizationCode, revokeApple
   ].filter(Boolean).map(email => email.toLowerCase());
   const emails = [...new Set(rawEmails)];
 
-  if (appleAuthorizationCode && typeof revokeAppleToken === 'function') {
-    await revokeAppleToken(appleAuthorizationCode);
+  if (appleRefreshToken && typeof revokeAppleToken === 'function') {
+    await revokeAppleToken(appleRefreshToken);
   }
 
   async function scrubContent(collection, isPost) {
@@ -145,27 +220,38 @@ async function purgeAccount({ db, auth, uid, appleAuthorizationCode, revokeApple
     await db.runTransaction(async tx => {
       const snap = await tx.get(likeDoc.ref);
       if (!snap.exists) return;
+      const parentSnap = parentRef ? await tx.get(parentRef) : null;
       tx.delete(likeDoc.ref);
-      if (parentRef && parentRef.parent.id === 'forum_posts') {
-        const postSnap = await tx.get(parentRef);
-        if (postSnap.exists) {
-          tx.update(parentRef, { likes: Math.max(0, (postSnap.data().likes || 0) - 1) });
-        }
+      if (parentSnap?.exists) {
+        tx.update(parentRef, { likes: Math.max(0, (parentSnap.data().likes || 0) - 1) });
       }
     });
   }
 
   const reports = db.collection('reports');
   const submitted = await reports.where('reporterUid', '==', uid).get();
-  const subjects = await Promise.all(emails.map(email => reports.where('reportedUserEmail', '==', email).get()));
+  const subjectsByUid = await reports.where('reportedUserUid', '==', uid).get();
+  const subjectsByEmail = await Promise.all(emails.map(email => reports.where('reportedUserEmail', '==', email).get()));
   const reportWriter = db.bulkWriter();
   const reportWrites = [];
   for (const doc of submitted.docs) {
-    reportWrites.push(reportWriter.update(doc.ref, { reporterUid: FieldValue.delete(), reportedBy: FieldValue.delete(), reason: '[Removed by account deletion]' }));
+    reportWrites.push(reportWriter.update(doc.ref, {
+      reporterUid: FieldValue.delete(),
+      reportedBy: FieldValue.delete(),
+      reason: '[Removed by account deletion]',
+    }));
   }
-  for (const { docs } of subjects) {
-    for (const doc of docs) {
-      reportWrites.push(reportWriter.update(doc.ref, { reportedUserEmail: FieldValue.delete(), reportedUsername: FieldValue.delete(), content: '' }));
+  const seenSubjectIds = new Set();
+  for (const snapshot of [subjectsByUid, ...subjectsByEmail]) {
+    for (const doc of snapshot.docs) {
+      if (seenSubjectIds.has(doc.id)) continue;
+      seenSubjectIds.add(doc.id);
+      reportWrites.push(reportWriter.update(doc.ref, {
+        reportedUserUid: FieldValue.delete(),
+        reportedUserEmail: FieldValue.delete(),
+        reportedUsername: FieldValue.delete(),
+        content: '',
+      }));
     }
   }
   await Promise.all([...reportWrites, reportWriter.close()]);
@@ -175,6 +261,8 @@ async function purgeAccount({ db, auth, uid, appleAuthorizationCode, revokeApple
     if (normalized) await testerGrantRef(db, normalized).delete().catch(() => {});
   }
 
+  await db.doc('rate_limits/' + uid).delete().catch(() => {});
+  await db.doc('sandbox_testers/' + uid).delete().catch(() => {});
   await db.recursiveDelete(db.doc('users/' + uid));
   if (account) await auth.deleteUser(uid);
 }

@@ -57,7 +57,8 @@ export default function PdfViewerScreen({ route }) {
     const timer = setInterval(async () => {
       try {
         const result = await studentApi('/courses/' + encodeURIComponent(courseId));
-        if (active && result?.course?.access?.state !== 'active') {
+        const chapter = result?.course?.modules?.find(m => m.id === moduleId);
+        if (active && (!chapter || chapter.locked)) {
           setAccessError('Your course access has expired.');
         }
       } catch (e) {

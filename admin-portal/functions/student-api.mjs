@@ -8,7 +8,7 @@ import { accessState, courseMetadata, hasChapterAccess, normalizeChapters } from
 const RATE_WINDOW_MS = 10 * 60000;
 const RATE_LIMITS = { post: 5, comment: 20, report: 10 };
 
-export function createStudentApi({ db, auth, signMedia, chapterCourseId, deletionWorkerEnabled = true, now = Date.now, logger = console }) {
+export function createStudentApi({ db, auth, signMedia, chapterCourseId, deletionWorkerEnabled = true, appleTokens, now = Date.now, logger = console }) {
   const app = express();
   app.disable('x-powered-by');
   app.use((req, res, next) => { res.set('Cache-Control', 'no-store'); res.set('X-Content-Type-Options', 'nosniff'); next(); });
@@ -103,7 +103,7 @@ export function createStudentApi({ db, auth, signMedia, chapterCourseId, deletio
     const docs = snapshot.docs.slice(0, 30);
     return { docs, next: snapshot.size > 30 ? docs.at(-1).id : null };
   };
-  const deletion = createDeletionRequests({ db, auth, now });
+  const deletion = createDeletionRequests({ db, auth, appleTokens, now });
   app.post('/account/deletion-request', route(async (req, res) => {
     requireValue(deletionWorkerEnabled, 'Account deletion is temporarily unavailable. Please try again later.', 503);
     requireValue(req.body.confirm === true, 'Confirm deletion before continuing.');
@@ -202,6 +202,16 @@ export function createStudentApi({ db, auth, signMedia, chapterCourseId, deletio
       return { id: d.id, courseId: p.courseId, courseTitle: p.courseTitle || 'Course', pricePaise: p.pricePaise ?? null, currency: p.currency || 'INR',
         purchasedAt: p.purchasedAt, expiresAt: p.expiresAt, accessDays: p.accessDays, status: p.status, source: p.source, orderId: p.orderId || null };
     }), next, serverNow: new Date(now()).toISOString() });
+  }));
+
+  app.get('/forum/posts', route(async (req, res) => {
+    const q = typeof req.query.q === 'string' ? req.query.q.trim().toLowerCase() : '';
+    const snapshot = await db.collection('forum_posts').orderBy('createdAt', 'desc').limit(q ? 250 : 20).get();
+    const items = snapshot.docs
+      .map(d => ({ id: d.id, ...d.data() }))
+      .filter(p => p.deleted !== true && (!q || `${p.title || ''} ${p.username || ''}`.toLowerCase().includes(q)))
+      .slice(0, 50);
+    res.json({ items });
   }));
 
   app.post('/forum/posts', route(async (req, res) => {

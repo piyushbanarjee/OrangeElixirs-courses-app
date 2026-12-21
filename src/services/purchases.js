@@ -55,7 +55,9 @@ export async function fetchOfferings() {
   const offerings = await Purchases.getOfferings();
   const current = offerings?.current || null;
   const packages = Array.isArray(current?.availablePackages) ? current.availablePackages : [];
-  const primaryPackage = packages.find(pkg => !productId || pkg?.product?.identifier === productId) || packages[0] || null;
+  const primaryPackage = productId
+    ? (packages.find(pkg => pkg?.product?.identifier === productId) || null)
+    : (packages[0] || null);
   return { current, packages, primaryPackage };
 }
 

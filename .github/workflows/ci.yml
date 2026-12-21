@@ -19,5 +19,6 @@ jobs:
       - run: npm --prefix admin-portal ci
       - run: npm --prefix admin-portal/functions ci
       - run: npm test
+      - run: npm --prefix admin-portal test
       - run: npm run admin:build
       - run: npm run test:security

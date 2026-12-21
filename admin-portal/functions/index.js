@@ -4,9 +4,9 @@ import { getFirestore } from 'firebase-admin/firestore';
 import { getStorage } from 'firebase-admin/storage';
 import { onRequest } from 'firebase-functions/v2/https';
 import { onSchedule } from 'firebase-functions/v2/scheduler';
-import { processDueAccountDeletions } from './account-deletion.mjs';
+import { createAppleTokenManager, processDueAccountDeletions } from './account-deletion.mjs';
 import { onDocumentCreated } from 'firebase-functions/v2/firestore';
-import { defineString } from 'firebase-functions/params';
+import { defineSecret, defineString } from 'firebase-functions/params';
 import { createApi } from './api.mjs';
 import { createChapterStorage } from './chapter-storage.mjs';
 import { handleReplyCreated } from './notifications.mjs';
@@ -19,6 +19,7 @@ const extraOrigins = defineString('ADMIN_ALLOWED_ORIGINS', { default: '' });
 const courseId = 'orange-elixirs-course';
 const deletionWorkerEnabled = process.env.ENABLE_ACCOUNT_DELETION_WORKER !== 'false';
 const webhookEnabled = process.env.ENABLE_REVENUECAT_WEBHOOK === 'true';
+const appleTokens = createAppleTokenManager();
 
 if ((process.env.APPLE_PASS_PRODUCT_ID || process.env.GOOGLE_PASS_PRODUCT_ID) && !webhookEnabled) {
   throw new Error('ENABLE_REVENUECAT_WEBHOOK must be true when store product IDs are configured.');
@@ -31,6 +32,7 @@ export const studentApi = onRequest({ region: 'asia-south1', maxInstances: 3, ti
     chapterCourseId: courseId,
     signMedia: createChapterStorage(getStorage().bucket()).signMedia,
     deletionWorkerEnabled,
+    appleTokens,
   })(req, res);
 });
 
@@ -52,15 +54,16 @@ export const forumReplyCreated = onDocumentCreated({
 
 export const completeAccountDeletions = deletionWorkerEnabled ? onSchedule({
   schedule: 'every 60 minutes', region: 'asia-south1', timeoutSeconds: 540, maxInstances: 1,
-}, () => processDueAccountDeletions({ db, auth: getAuth() })) : undefined;
+}, () => processDueAccountDeletions({ db, auth: getAuth(), appleTokens })) : undefined;
 
 function configurePurchaseWebhook() {
   const appleProduct = defineString('APPLE_PASS_PRODUCT_ID');
   const googleProduct = defineString('GOOGLE_PASS_PRODUCT_ID');
+  const revenueCatSecret = defineSecret('REVENUECAT_WEBHOOK_SECRET');
   return onRequest({
-    region: 'asia-south1', maxInstances: 3, timeoutSeconds: 30,
+    region: 'asia-south1', maxInstances: 3, timeoutSeconds: 30, secrets: [revenueCatSecret],
   }, (req, res) => createPurchaseWebhook({
-    db, secret: process.env.REVENUECAT_WEBHOOK_SECRET, courseId,
+    db, secret: revenueCatSecret.value(), courseId,
     products: { APP_STORE: appleProduct.value(), PLAY_STORE: googleProduct.value() },
   })(req, res));
 }

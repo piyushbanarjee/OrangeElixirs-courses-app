@@ -13,12 +13,13 @@ import { colors } from '../theme/colors';
 import { studio, studioStyles } from '../components/StudioScreen';
 
 const pendingKey = (uid, courseId) => `pending_purchase:${uid}:${courseId}`;
+const PENDING_TIMEOUT_MS = 15 * 60000;
 
 export default function CourseDetailsScreen({ route, navigation }) {
   const courseId = route?.params?.courseId || 'orange-elixirs-course';
   const insets = useSafeAreaInsets();
   const { course, loading, error, clockOffset, reload } = useCourse(courseId);
-  const [busy, setBusy] = useState(false), [pendingVerification, setPendingVerification] = useState(false);
+  const [busy, setBusy] = useState(false), [pendingVerification, setPendingVerification] = useState(false), [pendingTimedOut, setPendingTimedOut] = useState(false);
   const [actionError, setActionError] = useState(''), [notice, setNotice] = useState('');
   const [now, setNow] = useState(Date.now());
   const [paywallChapter, setPaywallChapter] = useState(null);
@@ -32,7 +33,16 @@ export default function CourseDetailsScreen({ route, navigation }) {
     const uid = auth.currentUser?.uid;
     if (!uid || !courseId) return;
     AsyncStorage.getItem(pendingKey(uid, courseId)).then(value => {
-      if (value === '1') setPendingVerification(true);
+      if (!value) return;
+      try {
+        const parsed = value === '1' ? { startedAt: Date.now() } : JSON.parse(value);
+        const elapsed = Date.now() - (parsed?.startedAt || 0);
+        setPendingVerification(true);
+        setPendingTimedOut(elapsed >= PENDING_TIMEOUT_MS);
+      } catch {
+        setPendingVerification(true);
+        setPendingTimedOut(true);
+      }
     }).catch(() => {});
   }, [courseId]);
 
@@ -40,10 +50,19 @@ export default function CourseDetailsScreen({ route, navigation }) {
     const uid = auth.currentUser?.uid;
     if (uid && access.state === 'active' && pendingVerification) {
       setPendingVerification(false);
+      setPendingTimedOut(false);
       setNotice('');
       AsyncStorage.removeItem(pendingKey(uid, courseId)).catch(() => {});
     }
   }, [access.state, pendingVerification, courseId]);
+
+  const clearPendingVerification = async () => {
+    const uid = auth.currentUser?.uid;
+    setPendingVerification(false);
+    setPendingTimedOut(false);
+    setNotice('');
+    if (uid) await AsyncStorage.removeItem(pendingKey(uid, courseId)).catch(() => {});
+  };
 
   useEffect(() => {
     const uid = auth.currentUser?.uid;
@@ -82,6 +101,7 @@ export default function CourseDetailsScreen({ route, navigation }) {
       const { course: latest } = await studentApi('/courses/' + encodeURIComponent(courseId));
       if (latest.access.state === 'active') {
         setPendingVerification(false);
+        setPendingTimedOut(false);
         setNotice('');
         await AsyncStorage.removeItem(pendingKey(uid, courseId)).catch(() => {});
         setPaywallChapter(null);
@@ -89,7 +109,8 @@ export default function CourseDetailsScreen({ route, navigation }) {
         if (targetChapter) openChapter(targetChapter);
         return;
       }
-      setNotice('Access is still being verified. Check again shortly before trying to pay again.');
+      setPendingTimedOut(true);
+      setNotice(`Verification timed out. Try Restore purchases or contact support with reference ${courseId}:${uid.slice(0, 8)}.`);
       reload();
     } catch (e) {
       setActionError(e.message || 'Could not refresh access.');
@@ -114,12 +135,14 @@ export default function CourseDetailsScreen({ route, navigation }) {
       await action();
       if (isPurchase && uid) {
         setPendingVerification(true);
-        await AsyncStorage.setItem(pendingKey(uid, courseId), '1').catch(() => {});
+        setPendingTimedOut(false);
+        await AsyncStorage.setItem(pendingKey(uid, courseId), JSON.stringify({ startedAt: Date.now() })).catch(() => {});
       }
       for (let attempt = 0; attempt < 4; attempt++) {
         const { course: latest } = await studentApi(path);
         if (latest.access.state === 'active') {
           setPendingVerification(false);
+          setPendingTimedOut(false);
           if (uid) await AsyncStorage.removeItem(pendingKey(uid, courseId)).catch(() => {});
           setPaywallChapter(null);
           reload();
@@ -193,10 +216,10 @@ export default function CourseDetailsScreen({ route, navigation }) {
         <Text style={styles.access}>{validity}-day course pass</Text>
         <Text style={styles.description}>One payment gives you {validity} days of reading access to every paid chapter.</Text>
         {canCheckout ? <>
-          <TouchableOpacity accessibilityRole="button" disabled={busy || pendingVerification}
-            style={[styles.button, (busy || pendingVerification) && { opacity: 0.6 }]}
-            onPress={() => runPurchase()}>
-            <Text style={styles.buttonText}>{busy || pendingVerification ? 'Checking with the store…' : `Buy ${validity} days · ${priceLabel}`}</Text>
+          <TouchableOpacity accessibilityRole="button" disabled={busy || (pendingVerification && !pendingTimedOut)}
+            style={[styles.button, (busy || (pendingVerification && !pendingTimedOut)) && { opacity: 0.6 }]}
+            onPress={() => (pendingTimedOut ? clearPendingVerification().then(() => runPurchase()) : runPurchase())}>
+            <Text style={styles.buttonText}>{busy ? 'Checking with the store…' : pendingVerification && !pendingTimedOut ? 'Checking with the store…' : `Buy ${validity} days · ${priceLabel}`}</Text>
           </TouchableOpacity>
           <TouchableOpacity accessibilityRole="button" disabled={busy} style={styles.back} onPress={() => runRestore()}>
             <Text style={styles.backText}>Restore purchases</Text>
@@ -206,6 +229,9 @@ export default function CourseDetailsScreen({ route, navigation }) {
         <TouchableOpacity accessibilityRole="button" disabled={busy} onPress={() => (pendingVerification ? verifyPending() : reload())}>
           <Text style={styles.backText}>Refresh access</Text>
         </TouchableOpacity>
+        {pendingTimedOut && <TouchableOpacity accessibilityRole="button" disabled={busy} onPress={clearPendingVerification}>
+          <Text style={styles.backText}>Reset pending purchase</Text>
+        </TouchableOpacity>}
         {actionError ? <Text style={styles.error}>{actionError}</Text> : null}
       </View>}
       {chapters.length > 0 && <View style={[studioStyles.card, styles.progress]}>
@@ -271,11 +297,11 @@ export default function CourseDetailsScreen({ route, navigation }) {
           {!!notice && <Text style={styles.notice}>{notice}</Text>}
           {!!actionError && <Text style={styles.error}>{actionError}</Text>}
           {canCheckout ? <>
-            <TouchableOpacity accessibilityRole="button" disabled={busy || pendingVerification}
-              style={[styles.button, (busy || pendingVerification) && { opacity: 0.6 }]}
-              onPress={() => runPurchase(paywallChapter)}>
+            <TouchableOpacity accessibilityRole="button" disabled={busy || (pendingVerification && !pendingTimedOut)}
+              style={[styles.button, (busy || (pendingVerification && !pendingTimedOut)) && { opacity: 0.6 }]}
+              onPress={() => (pendingTimedOut ? clearPendingVerification().then(() => runPurchase(paywallChapter)) : runPurchase(paywallChapter))}>
               {busy ? <ActivityIndicator color={colors.bgCard}/> :
-                <Text style={styles.buttonText}>{pendingVerification ? 'Checking with the store…' : `Unlock Course · ${priceLabel}`}</Text>}
+                <Text style={styles.buttonText}>{pendingVerification && !pendingTimedOut ? 'Checking with the store…' : `Unlock Course · ${priceLabel}`}</Text>}
             </TouchableOpacity>
             <TouchableOpacity accessibilityRole="button" disabled={busy} style={styles.restoreButton}
               onPress={() => runRestore(paywallChapter)}>
@@ -285,6 +311,10 @@ export default function CourseDetailsScreen({ route, navigation }) {
           {pendingVerification && <TouchableOpacity accessibilityRole="button" disabled={busy} style={styles.restoreButton}
             onPress={() => verifyPending(paywallChapter)}>
             <Text style={styles.backText}>Refresh access</Text>
+          </TouchableOpacity>}
+          {pendingTimedOut && <TouchableOpacity accessibilityRole="button" disabled={busy} style={styles.restoreButton}
+            onPress={clearPendingVerification}>
+            <Text style={styles.backText}>Reset pending purchase</Text>
           </TouchableOpacity>}
         </View>
       </View>

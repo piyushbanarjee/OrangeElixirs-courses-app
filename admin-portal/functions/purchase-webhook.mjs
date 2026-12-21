@@ -79,9 +79,11 @@ export function createPurchaseWebhook({ db, secret, courseId, products, environm
           if (event.environment === 'SANDBOX' && !targetTester.exists) return;
           if (targetDeletion.exists && targetDeletion.data().status !== 'pending') return;
           const moved = [];
+          const sourceSnapshots = new Map();
           for (const sourceUid of fromUids) {
-            if (sourceUid === targetUid) continue;
+            if (sourceUid === targetUid || sourceSnapshots.has(sourceUid)) continue;
             const sourcePurchases = await tx.get(db.collection('users/' + sourceUid + '/purchases').where('courseId', '==', courseId));
+            sourceSnapshots.set(sourceUid, sourcePurchases);
             for (const doc of sourcePurchases.docs) {
               const data = doc.data();
               if (data.status === 'completed') moved.push({ id: doc.id, ref: doc.ref, data });
@@ -90,16 +92,14 @@ export function createPurchaseWebhook({ db, secret, courseId, products, environm
           if (!moved.length) return;
           const targetExisting = await tx.get(db.collection('users/' + targetUid + '/purchases').where('courseId', '==', courseId));
           const merged = targetExisting.docs.map(doc => ({ id: doc.id, ...doc.data() }));
+          const movedIds = new Set(moved.map(m => m.id));
           for (const item of moved) {
             tx.update(item.ref, { status: 'transferred' });
             tx.set(db.doc('users/' + targetUid + '/purchases/' + item.id), item.data);
             tx.set(db.doc('store_transactions/' + item.id), { uid: targetUid, status: 'completed' }, { merge: true });
             merged.push({ id: item.id, ...item.data });
           }
-          for (const sourceUid of fromUids) {
-            if (sourceUid === targetUid) continue;
-            const remainingSource = await tx.get(db.collection('users/' + sourceUid + '/purchases').where('courseId', '==', courseId));
-            const movedIds = new Set(moved.map(m => m.id));
+          for (const [sourceUid, remainingSource] of sourceSnapshots.entries()) {
             const recomputedSource = recomputeEnrollment(
               remainingSource.docs.filter(d => !movedIds.has(d.id)).map(d => ({ id: d.id, ...d.data() })),
               courseId, courseSnapshot.data().title, now(),

@@ -24,17 +24,27 @@ function createMockDb(initial = []) {
     records,
     doc: path => path,
     collection: prefix => makeQuery(prefix),
-    runTransaction: work => work({
-      getAll: async (...refs) => refs.map(ref => { const d = records.get(ref); return { exists: records.has(ref), data: () => structuredClone(d) }; }),
-      get: async target => {
-        if (typeof target !== 'string') return target._exec();
-        const d = records.get(target);
-        return { id: target.split('/').at(-1), ref: target, exists: records.has(target), data: () => structuredClone(d) };
-      },
-      create: (ref, data) => { assert.ok(!records.has(ref)); records.set(ref, data); },
-      set: (ref, data, opts) => records.set(ref, opts?.merge ? { ...(records.get(ref) || {}), ...data } : data),
-      update: (ref, data) => records.set(ref, { ...records.get(ref), ...data }),
-    }),
+    runTransaction: work => {
+      let wrote = false;
+      const assertReadAllowed = () => {
+        if (wrote) throw new Error('Firestore transactions require all reads to be executed before all writes.');
+      };
+      return work({
+        getAll: async (...refs) => {
+          assertReadAllowed();
+          return refs.map(ref => { const d = records.get(ref); return { exists: records.has(ref), data: () => structuredClone(d) }; });
+        },
+        get: async target => {
+          assertReadAllowed();
+          if (typeof target !== 'string') return target._exec();
+          const d = records.get(target);
+          return { id: target.split('/').at(-1), ref: target, exists: records.has(target), data: () => structuredClone(d) };
+        },
+        create: (ref, data) => { wrote = true; assert.ok(!records.has(ref)); records.set(ref, data); },
+        set: (ref, data, opts) => { wrote = true; records.set(ref, opts?.merge ? { ...(records.get(ref) || {}), ...data } : data); },
+        update: (ref, data) => { wrote = true; records.set(ref, { ...records.get(ref), ...data }); },
+      });
+    },
   };
 }
 

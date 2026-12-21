@@ -271,20 +271,55 @@ describe('Student learning service', { skip: !process.env.FIRESTORE_EMULATOR_HOS
     assert.match(paidMedia.body.pdfUrl, /paid\.pdf\?token=signed/);
   });
 
-  test('account deletion purges Firestore data and tester grants even when Auth user is already missing', async () => {
-    const auth = {
-      verifyIdToken: async () => ({ uid: 'ghost', email_verified: true, auth_time: clock / 1000, firebase: { sign_in_provider: 'google.com' } }),
-      getUser: async () => { const err = new Error('not found'); err.code = 'auth/user-not-found'; throw err; },
-      deleteUser: async () => { throw new Error('should not be called'); },
+  test('account deletion purges Firestore data, likes, reports, rate limits, Apple tokens, and tester grants even when Auth user is missing', async () => {
+    const exchanged = [];
+    const revoked = [];
+    const appleTokens = {
+      configured: true,
+      exchangeCode: async code => { exchanged.push(code); return 'rc_refresh_' + code; },
+      revokeToken: async token => { revoked.push(token); return true; },
     };
+    const auth = {
+      verifyIdToken: async () => ({ uid: 'ghost', email_verified: true, auth_time: clock / 1000, firebase: { sign_in_provider: 'apple.com' } }),
+      getUser: async uid => {
+        if (uid === 'ghost-missing') { const err = new Error('not found'); err.code = 'auth/user-not-found'; throw err; }
+        return { email: 'ghost@example.com', providerData: [{ providerId: 'apple.com' }] };
+      },
+      deleteUser: async () => {},
+    };
+    const deletionApp = createStudentApi({ db, auth, appleTokens, now: () => clock });
     const grant = testerGrantRef(db, 'ghost@example.com');
     await grant.set({ email: 'ghost@example.com', courseId: 'course', expiresAtMs: clock + 100000 });
     await db.doc('users/ghost').set({ email: 'ghost@example.com' });
-    await db.doc('forum_posts/ghost-post').set({ authorUid: 'ghost', title: 'Hello', likedBy: [], likes: 0 });
-    await db.doc('account_deletions/ghost').set({ status: 'pending', deleteAfterMs: clock - 1 });
-    await processDueAccountDeletions({ db, auth, now: () => clock });
+    await db.doc('rate_limits/ghost').set({ post: { count: 1, windowStart: clock } });
+    await db.doc('sandbox_testers/ghost').set({ allowed: true });
+    await db.doc('forum_posts/other-post').set({ authorUid: 'bob', title: 'Other', likes: 1 });
+    await db.doc('forum_posts/other-post/likes/ghost').set({ uid: 'ghost' });
+    await db.doc('forum_posts/other-post/comments/other-comment').set({ authorUid: 'bob', text: 'Reply', likes: 1 });
+    await db.doc('forum_posts/other-post/comments/other-comment/likes/ghost').set({ uid: 'ghost' });
+    await db.doc('reports/rep-uid').set({ reportedUserUid: 'ghost', reportedUsername: 'Ghost', content: 'Flagged', status: 'open' });
+
+    await request(deletionApp).post('/account/deletion-request')
+      .set('Authorization', 'Bearer recent')
+      .send({ confirm: true, appleAuthorizationCode: 'code-123' })
+      .expect(200);
+    assert.deepEqual(exchanged, ['code-123']);
+
+    clock += 30 * 86400000 + 1;
+    auth.getUser = async () => { const err = new Error('not found'); err.code = 'auth/user-not-found'; throw err; };
+    await processDueAccountDeletions({ db, auth, appleTokens, now: () => clock });
+
+    assert.deepEqual(revoked, ['rc_refresh_code-123']);
     assert.equal((await db.doc('users/ghost').get()).exists, false);
+    assert.equal((await db.doc('rate_limits/ghost').get()).exists, false);
+    assert.equal((await db.doc('sandbox_testers/ghost').get()).exists, false);
     assert.equal((await grant.get()).exists, false);
-    assert.equal((await db.doc('forum_posts/ghost-post').get()).data().deleted, true);
+    assert.equal((await db.doc('forum_posts/other-post').get()).data().likes, 0);
+    assert.equal((await db.doc('forum_posts/other-post/likes/ghost').get()).exists, false);
+    assert.equal((await db.doc('forum_posts/other-post/comments/other-comment').get()).data().likes, 0);
+    assert.equal((await db.doc('forum_posts/other-post/comments/other-comment/likes/ghost').get()).exists, false);
+    const scrubbedReport = (await db.doc('reports/rep-uid').get()).data();
+    assert.equal(scrubbedReport.reportedUserUid, undefined);
+    assert.equal(scrubbedReport.content, '');
   });
 });

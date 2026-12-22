@@ -1,5 +1,5 @@
 import { initializeApp } from 'firebase/app';
-import { getAuth, connectAuthEmulator, GoogleAuthProvider, signInWithPopup, signOut } from 'firebase/auth';
+import { getAuth, connectAuthEmulator, GoogleAuthProvider, getRedirectResult, signInWithPopup, signInWithRedirect, signOut } from 'firebase/auth';
 
 const config = {
   apiKey: import.meta.env.VITE_FIREBASE_API_KEY,
@@ -14,9 +14,24 @@ export const auth = configured ? getAuth(initializeApp(config)) : null;
 if (auth && import.meta.env.DEV && import.meta.env.VITE_USE_EMULATORS === 'true') {
   connectAuthEmulator(auth, 'http://127.0.0.1:9099', { disableWarnings: true });
 }
+function isMobileBrowser() {
+  if (typeof window === 'undefined') return false;
+  return Boolean(
+    window.matchMedia?.('(max-width: 850px)')?.matches ||
+    /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent || ''),
+  );
+}
+export async function resolveRedirectLogin() {
+  if (!auth) return null;
+  return getRedirectResult(auth);
+}
 export async function login() {
   if (!auth) throw new Error('Portal setup is incomplete. Please follow the project setup guide.');
   const provider = new GoogleAuthProvider(); provider.setCustomParameters({ prompt: 'select_account' });
+  if (isMobileBrowser()) {
+    await signInWithRedirect(auth, provider);
+    return;
+  }
   await signInWithPopup(auth, provider);
 }
 export async function logout() { if (auth) await signOut(auth); }

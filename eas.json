@@ -1,6 +1,7 @@
 {
   "cli": {
-    "version": ">= 19.0.5"
+    "version": ">= 19.0.5",
+    "appVersionSource": "remote"
   },
   "build": {
     "development": {
@@ -20,7 +21,9 @@
         "EXPO_PUBLIC_GOOGLE_IOS_CLIENT_ID": "82897477605-v1s2p7udjhn1lqfnrf9nugd8bgik3pfn.apps.googleusercontent.com"
       }
     },
-    "production": {},
+    "production": {
+      "autoIncrement": true
+    },
     "ios-simulator": {
       "extends": "preview",
       "ios": {

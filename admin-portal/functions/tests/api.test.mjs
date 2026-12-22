@@ -7,7 +7,7 @@ import { createApi } from '../api.mjs';
 import { handleReplyCreated } from '../notifications.mjs';
 
 describe('Admin API authorization and transactions', { skip: !process.env.FIRESTORE_EMULATOR_HOST }, () => {
-  let instance, db, app;
+  let instance, db, app, infoLogs;
   const as = (method, path, who = 'owner') => request(app)[method](path).set('Authorization', `Bearer ${who}`);
   const draft = () => ({ title: 'New course', description: 'Course description', category: 'FOUNDATION', pricePaise: 200000, accessDays: 22, status: 'draft', playProductId: '', modules: [] });
   before(() => {
@@ -17,7 +17,14 @@ describe('Admin API authorization and transactions', { skip: !process.env.FIREST
       return { uid: token, email: `${token}@example.com`, email_verified: true, firebase: { sign_in_provider: 'google.com' } };
     }, getUserByEmail: async email => ({ uid: email.split('@')[0], email, displayName: 'Moderator' }) };
     const storage = { configured: true, ownsPdf: () => true, uploadPdf: async () => ({ pdfUrl: 'https://notes.example.com/note.pdf' }) };
-    app = createApi({ db, auth, storage, allowedOrigins: ['https://admin.example.com'], logger: { error: () => {} } });
+    infoLogs = [];
+    app = createApi({
+      db,
+      auth,
+      storage,
+      allowedOrigins: ['https://admin.example.com'],
+      logger: { error: () => {}, info: (event, meta) => infoLogs.push({ event, meta }) },
+    });
   });
   after(async () => { await deleteApp(instance); });
   beforeEach(async () => {
@@ -39,7 +46,26 @@ describe('Admin API authorization and transactions', { skip: !process.env.FIREST
     assert.equal(response.headers['access-control-allow-origin'], 'https://admin.example.com');
   });
   test('moderator can read and moderate but cannot publish, upload, or manage staff', async () => {
-    await as('get', '/reports', 'mod').expect(200);
+    await db.doc('users/Xk3JdQ9aBcDe').set({ email: 'mixed@example.com', displayName: 'Mixed Case' });
+    await db.doc('reports/rep-mixed').set({ reportedUserUid: 'Xk3JdQ9aBcDe', reportedUserEmail: 'mixed@example.com', reportedUsername: 'Mixed Case', reason: 'Test', status: 'open', createdAt: '2026-11-01T00:00:00.000Z' });
+    const modReports = await as('get', '/reports', 'mod').expect(200);
+    assert.equal(modReports.body.items[0].reportedUserEmail, undefined);
+    const ownerReports = await as('get', '/reports', 'owner').expect(200);
+    assert.equal(ownerReports.body.items[0].reportedUserEmail, 'mixed@example.com');
+
+    const modUidLookup = await as('get', '/users?q=Xk3JdQ9aBcDe', 'mod').expect(200);
+    assert.equal(modUidLookup.body.items.length, 1);
+    assert.equal(modUidLookup.body.items[0].id, 'Xk3JdQ9aBcDe');
+    assert.equal(modUidLookup.body.items[0].email, undefined);
+
+    const ownerUidLookup = await as('get', '/users?q=Xk3JdQ9aBcDe', 'owner').expect(200);
+    assert.equal(ownerUidLookup.body.items.length, 1);
+    assert.equal(ownerUidLookup.body.items[0].email, 'mixed@example.com');
+
+    const modList = await as('get', '/users', 'mod').expect(200);
+    assert.ok(modList.body.items.every(item => item.email === undefined));
+    assert.ok(infoLogs.filter(entry => entry.event === 'admin.users.view').length >= 3);
+
     await as('post', '/courses', 'mod').send(draft()).expect(403);
     await as('post', '/media/pdf', 'mod').send({ base64: '' }).expect(403);
     await as('post', '/staff', 'mod').send({ email: 'someone@example.com' }).expect(403);

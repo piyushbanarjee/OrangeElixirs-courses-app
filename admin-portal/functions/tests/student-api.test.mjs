@@ -362,6 +362,22 @@ describe('Student learning service', { skip: !process.env.FIRESTORE_EMULATOR_HOS
     assert.equal(renamed.body.displayName, 'Rahul Sharma');
     assert.equal(renamed.body.tag, ok.body.tag);
     assert.equal(authUpdates.at(-1).displayName, 'Rahul Sharma');
+
+    const beforeProfile = await request(profileApp).get('/account/profile')
+      .set('Authorization', 'Bearer noemail')
+      .expect(200);
+    assert.equal(beforeProfile.body.termsAcceptedAt, null);
+
+    const accepted = await request(profileApp).post('/account/profile')
+      .set('Authorization', 'Bearer noemail')
+      .send({ acceptTerms: true })
+      .expect(200);
+    assert.ok(accepted.body.termsAcceptedAt);
+
+    const afterProfile = await request(profileApp).get('/account/profile')
+      .set('Authorization', 'Bearer noemail')
+      .expect(200);
+    assert.equal(afterProfile.body.termsAcceptedAt, accepted.body.termsAcceptedAt);
   });
 
   test('forum bypass usernames are scrubbed and forum search enforces min length, read cap of 100, and rate limit', async () => {

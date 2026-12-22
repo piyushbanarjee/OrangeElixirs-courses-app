@@ -144,39 +144,64 @@ export function createStudentApi({ db, auth, signMedia, chapterCourseId, deletio
     });
     res.json({ ...result, ...saved });
   }));
+  app.get('/account/profile', route(async (req, res) => {
+    const snap = await db.doc(`users/${req.uid}`).get();
+    const data = snap.exists ? snap.data() : null;
+    res.json({
+      uid: req.uid,
+      displayName: data?.displayName ? safeName(data.displayName) : safeName(req.identity.name),
+      tag: data?.tag || userTagForUid(req.uid),
+      termsAcceptedAt: data?.termsAcceptedAt || null,
+    });
+  }));
   const updateProfileName = route(async (req, res) => {
     requireValue(!req.reviewGrant, 'Reviewer accounts cannot change profile name.', 403);
-    const displayName = validateDisplayName(req.body.displayName);
+    const hasName = req.body.displayName !== undefined;
+    const acceptTerms = req.body.acceptTerms === true;
+    requireValue(hasName || acceptTerms, 'Specify profile updates.');
+    const displayName = hasName ? validateDisplayName(req.body.displayName) : null;
     const userRef = db.doc(`users/${req.uid}`);
     const time = now();
-    const tag = await db.runTransaction(async tx => {
+    const result = await db.runTransaction(async tx => {
       const snap = await tx.get(userRef);
       const existing = snap.exists ? snap.data() : null;
-      const last = existing?.nameChangedAt;
-      const lastMs = typeof last === 'number' ? last : (typeof last === 'string' ? Date.parse(last) : NaN);
-      if (Number.isFinite(lastMs) && time - lastMs < NAME_COOLDOWN_MS) {
-        const retryAt = new Date(lastMs + NAME_COOLDOWN_MS).toISOString().replace('T', ' ').slice(0, 16);
-        throw new AppError(429, `You can change your display name once per day. Try again after ${retryAt} UTC.`);
+      if (hasName) {
+        const last = existing?.nameChangedAt;
+        const lastMs = typeof last === 'number' ? last : (typeof last === 'string' ? Date.parse(last) : NaN);
+        if (Number.isFinite(lastMs) && time - lastMs < NAME_COOLDOWN_MS) {
+          const retryAt = new Date(lastMs + NAME_COOLDOWN_MS).toISOString().replace('T', ' ').slice(0, 16);
+          throw new AppError(429, `You can change your display name once per day. Try again after ${retryAt} UTC.`);
+        }
       }
       const isFirstSet = !existing?.displayName || existing.displayName === 'Active Student';
       const email = req.identity.email ? req.identity.email.toLowerCase() : null;
       const userTag = existing?.tag || userTagForUid(req.uid);
+      const termsAcceptedAt = acceptTerms
+        ? (existing?.termsAcceptedAt || new Date(time).toISOString())
+        : (existing?.termsAcceptedAt || null);
       tx.set(userRef, {
         uid: req.uid,
-        displayName,
+        ...(hasName ? { displayName } : !snap.exists ? { displayName: safeName(req.identity.name) } : {}),
         tag: userTag,
         ...(email ? { email } : {}),
         photoURL: req.identity.picture ?? existing?.photoURL ?? null,
         ...(!snap.exists ? { role: 'user' } : {}),
-        ...(isFirstSet ? {} : { nameChangedAt: new Date(time).toISOString() }),
+        ...(hasName && !isFirstSet ? { nameChangedAt: new Date(time).toISOString() } : {}),
+        ...(termsAcceptedAt ? { termsAcceptedAt } : {}),
         updatedAt: new Date(time).toISOString(),
       }, { merge: true });
-      return userTag;
+      return {
+        tag: userTag,
+        displayName: hasName ? displayName : (existing?.displayName ? safeName(existing.displayName) : safeName(req.identity.name)),
+        termsAcceptedAt,
+      };
     });
-    await auth.updateUser(req.uid, { displayName }).catch(e => {
-      logger.warn?.('Failed to sync displayName to Firebase Auth', { uid: req.uid, error: e?.message || e });
-    });
-    res.json({ ok: true, displayName, tag });
+    if (hasName) {
+      await auth.updateUser(req.uid, { displayName }).catch(e => {
+        logger.warn?.('Failed to sync displayName to Firebase Auth', { uid: req.uid, error: e?.message || e });
+      });
+    }
+    res.json({ ok: true, ...result });
   });
   app.post('/account/profile', updateProfileName);
   app.put('/account/profile', updateProfileName);
@@ -315,6 +340,9 @@ export function createStudentApi({ db, auth, signMedia, chapterCourseId, deletio
     await db.runTransaction(async tx => {
       const { profile, tag, commitLimit } = await readForumParticipant(tx, req.uid, time, 'post');
       commitLimit();
+      if (req.body.termsAccepted === true && !profile.termsAcceptedAt) {
+        tx.set(db.doc(`users/${req.uid}`), { termsAcceptedAt: new Date(time).toISOString() }, { merge: true });
+      }
       tx.create(ref, {
         authorUid: req.uid,
         username: safeName(profile.displayName || req.identity.name),

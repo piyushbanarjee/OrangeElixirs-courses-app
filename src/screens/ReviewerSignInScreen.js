@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Alert, KeyboardAvoidingView, Platform, Text, TextInput, View } from 'react-native';
+import { Alert, KeyboardAvoidingView, Text, TextInput, View } from 'react-native';
 import { getIdTokenResult, signInWithEmailAndPassword, signOut } from 'firebase/auth';
 import { auth } from '../config/firebase';
 import { authorizePinChange, lockSession } from '../security/session';
@@ -31,7 +31,7 @@ export default function ReviewerSignInScreen({ navigation }) {
   };
 
 
-  return <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
+  return <KeyboardAvoidingView style={{ flex: 1 }} behavior="padding">
     <StudioScreen header>
     <Text accessibilityRole="header" style={studioStyles.heading}>Help with sign-in</Text>
     <Text style={studioStyles.body}>Invited testers should use Google or Apple with the email the owner invited.</Text>

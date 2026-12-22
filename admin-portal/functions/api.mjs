@@ -88,6 +88,16 @@ export function createApi({ db, auth, storage, allowedOrigins = [], chapterCours
     const results = await Promise.all(collections.map(c => db.collection(c).count().get()));
     res.json(Object.fromEntries(collections.map((c, i) => [c, results[i].data().count])));
   }));
+  const redactUserForActor = (record, actor) => {
+    if (!record || actor.role === 'owner') return record;
+    const { email: _email, ...rest } = record;
+    return rest;
+  };
+  const redactReportForActor = (record, actor) => {
+    if (!record || actor.role === 'owner') return record;
+    const { reportedUserEmail: _reportedUserEmail, ...rest } = record;
+    return rest;
+  };
   for (const name of ['courses', 'reports', 'users', 'staff', 'admin_audit']) {
     app.get(`/${name}`, route(async (req, res) => {
       if (['staff', 'admin_audit'].includes(name)) assertRole(req.actor, true);
@@ -97,39 +107,69 @@ export function createApi({ db, auth, storage, allowedOrigins = [], chapterCours
         const data = course.data();
         return res.json({ items: [{ ...data, id: course.id, modules: normalizeChapters(data.modules) }], next: null });
       }
-      const q = typeof req.query.q === 'string' ? req.query.q.trim().toLowerCase() : '';
+      const raw = typeof req.query.q === 'string' ? req.query.q.trim() : '';
+      const q = raw.toLowerCase();
       const status = typeof req.query.status === 'string' ? req.query.status.trim() : '';
-      if (name === 'users' && q) {
-        const byEmail = await db.collection('users')
-          .where('email', '>=', q)
-          .where('email', '<=', q + '\uf8ff')
-          .orderBy('email')
-          .limit(50)
-          .get();
-        const byId = await db.doc(`users/${q}`).get();
-        const seen = new Map(byEmail.docs.map(d => [d.id, { ...d.data(), id: d.id }]));
-        if (byId.exists) seen.set(byId.id, { ...byId.data(), id: byId.id });
-        if (seen.size === 0) {
-          const batch = await db.collection('users').limit(250).get();
-          for (const d of batch.docs) {
-            const data = d.data();
-            if (`${data.displayName || ''} ${data.email || ''}`.toLowerCase().includes(q)) {
-              seen.set(d.id, { ...data, id: d.id });
-              if (seen.size >= 50) break;
+      if (name === 'users') {
+        let result;
+        if (raw) {
+          const byEmail = req.actor.role === 'owner'
+            ? await db.collection('users')
+              .where('email', '>=', q)
+              .where('email', '<=', q + '\uf8ff')
+              .orderBy('email')
+              .limit(50)
+              .get()
+            : { docs: [] };
+          const byId = /^[a-zA-Z0-9_-]{1,128}$/.test(raw)
+            ? await db.doc(`users/${id(raw)}`).get()
+            : null;
+          const seen = new Map(byEmail.docs.map(d => [d.id, { ...d.data(), id: d.id }]));
+          if (byId?.exists) seen.set(byId.id, { ...byId.data(), id: byId.id });
+          if (seen.size === 0) {
+            const batch = await db.collection('users').limit(250).get();
+            for (const d of batch.docs) {
+              const data = d.data();
+              const searchable = req.actor.role === 'owner' ? `${data.displayName || ''} ${data.email || ''}` : `${data.displayName || ''}`;
+              if (searchable.toLowerCase().includes(q)) {
+                seen.set(d.id, { ...data, id: d.id });
+                if (seen.size >= 50) break;
+              }
             }
           }
+          result = { items: [...seen.values()], next: null };
+        } else {
+          result = await page('users', req.query.cursor);
         }
-        return res.json({ items: [...seen.values()], next: null });
+        const items = result.items.map(item => redactUserForActor(item, req.actor));
+        logger.info?.('admin.users.view', {
+          actorUid: req.actor.uid,
+          actorRole: req.actor.role,
+          mode: raw ? 'search' : 'list',
+          resultCount: items.length,
+        });
+        return res.json({ ...result, items });
       }
-      if (name === 'reports' && (q || (status && ['open', 'resolved'].includes(status)))) {
-        let query = db.collection('reports');
-        if (status && ['open', 'resolved'].includes(status)) query = query.where('status', '==', status);
-        const snapshot = await query.orderBy('createdAt', 'desc').limit(q ? 250 : 50).get();
-        const items = snapshot.docs
-          .map(d => ({ ...d.data(), id: d.id }))
-          .filter(item => !q || `${item.reportedUsername || ''} ${item.reportedUserEmail || ''} ${item.reason || ''} ${item.content || ''}`.toLowerCase().includes(q))
-          .slice(0, 50);
-        return res.json({ items, next: null });
+      if (name === 'reports') {
+        if (q || (status && ['open', 'resolved'].includes(status))) {
+          let query = db.collection('reports');
+          if (status && ['open', 'resolved'].includes(status)) query = query.where('status', '==', status);
+          const snapshot = await query.orderBy('createdAt', 'desc').limit(q ? 250 : 50).get();
+          const items = snapshot.docs
+            .map(d => ({ ...d.data(), id: d.id }))
+            .filter(item => {
+              if (!q) return true;
+              const hay = req.actor.role === 'owner'
+                ? `${item.reportedUsername || ''} ${item.reportedUserEmail || ''} ${item.reason || ''} ${item.content || ''}`
+                : `${item.reportedUsername || ''} ${item.reason || ''} ${item.content || ''}`;
+              return hay.toLowerCase().includes(q);
+            })
+            .slice(0, 50)
+            .map(item => redactReportForActor(item, req.actor));
+          return res.json({ items, next: null });
+        }
+        const result = await page('reports', req.query.cursor);
+        return res.json({ ...result, items: result.items.map(item => redactReportForActor(item, req.actor)) });
       }
       res.json(await page(name, req.query.cursor));
     }));

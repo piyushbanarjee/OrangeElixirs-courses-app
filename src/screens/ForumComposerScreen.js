@@ -1,13 +1,12 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Alert, KeyboardAvoidingView, Platform, Text, TextInput, View } from 'react-native';
-import AsyncStorage from '@react-native-async-storage/async-storage';
+import { Alert, KeyboardAvoidingView, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Ionicons } from '@expo/vector-icons';
 import { usePreventRemove } from '@react-navigation/native';
 import { auth } from '../config/firebase';
 import { isBanned } from '../domain/forumModeration';
 import { studentApi, studentApiRequest } from '../services/studentApi';
-import { StudioScreen, StudioButton, StudioLink, studioStyles } from '../components/StudioScreen';
-
-const TERMS_KEY = 'forum_terms_accepted:v1';
+import { StudioScreen, StudioButton, StudioLink, studio, studioStyles } from '../components/StudioScreen';
+import { colors } from '../theme/colors';
 
 export default function ForumComposerScreen({ navigation, route }) {
   const editing = route?.params?.post || null;
@@ -16,7 +15,8 @@ export default function ForumComposerScreen({ navigation, route }) {
   const [error, setError] = useState('');
   const [sending, setSending] = useState(false);
   const [published, setPublished] = useState(false);
-  const [termsAccepted, setTermsAccepted] = useState(Boolean(editing));
+  const [acceptedTerms, setAcceptedTerms] = useState(Boolean(editing));
+  const [loadingTerms, setLoadingTerms] = useState(!editing);
   const inFlight = useRef(false);
 
   const dirty = editing
@@ -25,9 +25,14 @@ export default function ForumComposerScreen({ navigation, route }) {
 
   useEffect(() => {
     if (editing) return;
-    AsyncStorage.getItem(TERMS_KEY).then(value => {
-      if (value === '1') setTermsAccepted(true);
-    }).catch(() => {});
+    let active = true;
+    studentApiRequest('/account/profile', 'GET')
+      .then(profile => {
+        if (active && profile?.termsAcceptedAt) setAcceptedTerms(true);
+      })
+      .catch(() => {})
+      .finally(() => { if (active) setLoadingTerms(false); });
+    return () => { active = false; };
   }, [editing]);
 
   usePreventRemove(!published && dirty, ({ data }) => {
@@ -40,6 +45,15 @@ export default function ForumComposerScreen({ navigation, route }) {
 
   useEffect(() => { if (published) navigation.goBack(); }, [published, navigation]);
 
+  async function toggleTerms() {
+    if (sending) return;
+    const next = !acceptedTerms;
+    setAcceptedTerms(next);
+    if (next) {
+      await studentApi('/account/profile', { acceptTerms: true }).catch(() => {});
+    }
+  }
+
   async function publish() {
     if (inFlight.current) return;
     const user = auth.currentUser;
@@ -47,7 +61,7 @@ export default function ForumComposerScreen({ navigation, route }) {
     const content = body.trim();
     if (!subject || !content) { setError('Enter a title and a message.'); return; }
     if (!user) { setError('Sign in again before posting.'); return; }
-    if (!termsAccepted) { setError('Accept the community guidelines and educational disclaimer before posting.'); return; }
+    if (!acceptedTerms) { setError('Accept the community guidelines and educational disclaimer before posting.'); return; }
     if (isBanned(subject + ' ' + content)) {
       setError('Please revise the language in your post before submitting.');
       return;
@@ -56,11 +70,10 @@ export default function ForumComposerScreen({ navigation, route }) {
     setSending(true);
     setError('');
     try {
-      await AsyncStorage.setItem(TERMS_KEY, '1').catch(() => {});
       if (editing?.id) {
         await studentApiRequest('/forum/posts/' + encodeURIComponent(editing.id), 'PUT', { title: subject, body: content });
       } else {
-        await studentApi('/forum/posts', { title: subject, body: content });
+        await studentApi('/forum/posts', { title: subject, body: content, termsAccepted: true });
       }
       setPublished(true);
     } catch (failure) {
@@ -71,7 +84,7 @@ export default function ForumComposerScreen({ navigation, route }) {
     }
   }
 
-  return <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
+  return <KeyboardAvoidingView style={{ flex: 1 }} behavior="padding">
     <StudioScreen header>
       <Text style={studioStyles.body}>
         {editing ? 'Update your discussion title or details.' : 'Give your discussion a clear title and include enough context for others to respond.'}
@@ -88,12 +101,21 @@ export default function ForumComposerScreen({ navigation, route }) {
           <Text style={studioStyles.body}>
             Community posts are for general market education only, not investment advice.
           </Text>
-          <StudioButton
-            title={termsAccepted ? 'Terms & disclaimer accepted' : 'I agree to the Terms & Disclaimer'}
-            secondary
-            disabled={sending}
-            onPress={() => setTermsAccepted(v => !v)}
-          />
+          <Pressable
+            accessibilityRole="checkbox"
+            accessibilityState={{ checked: acceptedTerms, disabled: sending || loadingTerms }}
+            accessibilityLabel="I agree to the Terms and Disclaimer"
+            disabled={sending || loadingTerms}
+            onPress={toggleTerms}
+            style={styles.checkboxRow}
+          >
+            <View style={[styles.checkboxBox, acceptedTerms && styles.checkboxChecked]}>
+              {acceptedTerms && <Ionicons name="checkmark" size={16} color="#fff"/>}
+            </View>
+            <Text style={styles.checkboxLabel}>
+              {acceptedTerms ? 'Terms & disclaimer accepted' : 'I agree to the Terms & Disclaimer'}
+            </Text>
+          </Pressable>
           <StudioLink title="Read Privacy Policy & Terms" onPress={() => navigation.navigate('Legal')}/>
         </View>}
         {!!error && <Text accessibilityRole="alert" accessibilityLiveRegion="polite" style={studioStyles.error}>{error}</Text>}
@@ -102,3 +124,38 @@ export default function ForumComposerScreen({ navigation, route }) {
     </StudioScreen>
   </KeyboardAvoidingView>;
 }
+
+const styles = StyleSheet.create({
+  checkboxRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    minHeight: 48,
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+    borderRadius: 11,
+    borderWidth: 1,
+    borderColor: studio.line,
+    backgroundColor: '#fff',
+  },
+  checkboxBox: {
+    width: 22,
+    height: 22,
+    borderRadius: 6,
+    borderWidth: 1.5,
+    borderColor: studio.orange,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: '#fff',
+  },
+  checkboxChecked: {
+    backgroundColor: studio.orange,
+    borderColor: studio.orange,
+  },
+  checkboxLabel: {
+    flex: 1,
+    fontSize: 15,
+    fontWeight: '600',
+    color: colors.textDark,
+  },
+});

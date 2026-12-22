@@ -1,8 +1,11 @@
-import React  from "react";
+import React from "react";
 import { DefaultTheme, NavigationContainer} from "@react-navigation/native"
 import { createBottomTabNavigator } from '@react-navigation/bottom-tabs'
 import { createNativeStackNavigator } from '@react-navigation/native-stack';
 import {Ionicons} from '@expo/vector-icons'
+import { onAuthStateChanged } from 'firebase/auth';
+import { collection, limit, onSnapshot, orderBy, query } from 'firebase/firestore';
+import { auth, db } from '../config/firebase';
 
 
 import SplashScreen from '../screens/SplashScreen';
@@ -35,6 +38,19 @@ const navigationTheme = {
 };
 
 function MainTabs(){
+    const [unreadCount, setUnreadCount] = React.useState(0);
+    React.useEffect(() => {
+        let stopSnapshot = null;
+        const stopAuth = onAuthStateChanged(auth, user => {
+            if (stopSnapshot) { stopSnapshot(); stopSnapshot = null; }
+            if (!user) { setUnreadCount(0); return; }
+            const q = query(collection(db, 'users', user.uid, 'notifications'), orderBy('createdAt', 'desc'), limit(50));
+            stopSnapshot = onSnapshot(q, snap => {
+                setUnreadCount(snap.docs.filter(d => d.data()?.read !== true).length);
+            }, () => setUnreadCount(0));
+        });
+        return () => { stopAuth(); if (stopSnapshot) stopSnapshot(); };
+    }, []);
     return(
         <Tab.Navigator
         screenOptions={({route}) => ({
@@ -56,7 +72,7 @@ function MainTabs(){
             },
         })}
         >
-            <Tab.Screen name = "Home" component = {HomeScreen}/>
+            <Tab.Screen name = "Home" component = {HomeScreen} options={{ tabBarBadge: unreadCount > 0 ? (unreadCount > 99 ? '99+' : unreadCount) : undefined }}/>
             <Tab.Screen name = "Forum" component={ForumScreen}/> 
             <Tab.Screen name = "Courses" component={CoursesScreen} options={{ title: 'Course' }}/>
             <Tab.Screen name = "Profile" component={ProfileScreen}/> 
@@ -87,14 +103,14 @@ export default function AppNavigator(){
                     options={{ headerShown: true, title: 'New forum post' }}/>
                 <Stack.Screen name= "Main" component={ProtectedMain}/>
                 <Stack.Screen name="PinSetup" component={PinSetupScreen} />
-                <Stack.Screen name="PinLogin" component={PinLoginScreen} />
+                <Stack.Screen name="PinLogin" component={PinLoginScreen} options={{ gestureEnabled: false }} />
                 <Stack.Screen name="Settings" component={ProtectedSettings} options={{ headerShown: true, title: 'Settings' }}/>
                 <Stack.Screen name="BlockedUsers" component={ProtectedBlockedUsers} options={{ headerShown: true, title: 'Blocked users' }}/>
                 <Stack.Screen name="Legal" component={LegalScreen} options={{ headerShown: true, title: 'Legal & policies' }}/>
                 <Stack.Screen name="AccountSettings" component={ProtectedAccount} options={{ headerShown: true, title: 'Account' }}/>
-                <Stack.Screen name="Notifications" component={ProtectedNotifications} />
+                <Stack.Screen name="Notifications" component={ProtectedNotifications} options={{ headerShown: true, title: 'Notifications' }} />
                 <Stack.Screen name="CourseDetails" component={ProtectedDetails} />
-                <Stack.Screen name="PurchaseHistory" component={ProtectedPurchases} />
+                <Stack.Screen name="PurchaseHistory" component={ProtectedPurchases} options={{ headerShown: true, title: 'My purchases' }} />
                 <Stack.Screen 
                     name="PdfViewer" 
                     component={ProtectedPdf}

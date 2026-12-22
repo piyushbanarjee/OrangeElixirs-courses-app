@@ -1,5 +1,6 @@
 import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
-import { ActivityIndicator, Platform, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import { ActivityIndicator, AppState, Platform, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useIsFocused } from '@react-navigation/native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import * as ScreenCapture from 'expo-screen-capture';
@@ -22,9 +23,31 @@ export default function PdfViewerScreen({ route }) {
   const [accessError, setAccessError] = useState('');
   const [readStatus, setReadStatus] = useState(completed ? 'Marked as read' : '');
   const [position, setPosition] = useState(null);
+  const [initialPage, setInitialPage] = useState(null);
+  const [appState, setAppState] = useState(() => AppState.currentState || 'active');
   const { media, error, retry } = useLessonMedia(courseId, moduleId, 'pdf', focused);
   const source = useMemo(() => ({ uri: media?.pdfUrl, cache: false }), [media?.pdfUrl]);
-  const watermarkText = auth.currentUser?.email || auth.currentUser?.uid || '';
+  const uid = auth.currentUser?.uid || '';
+  const watermarkText = auth.currentUser?.email || uid;
+  const pageKey = uid && moduleId ? `pdf_page:${uid}:${moduleId}` : null;
+
+  useEffect(() => {
+    const sub = AppState.addEventListener('change', state => setAppState(state));
+    return () => sub.remove();
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    if (!pageKey) { setInitialPage(1); return; }
+    setInitialPage(null);
+    AsyncStorage.getItem(pageKey)
+      .then(val => {
+        const parsed = Number.parseInt(val || '', 10);
+        if (active) setInitialPage(Number.isInteger(parsed) && parsed > 0 ? parsed : 1);
+      })
+      .catch(() => { if (active) setInitialPage(1); });
+    return () => { active = false; };
+  }, [pageKey]);
 
   useEffect(() => {
     if (!focused) return;
@@ -81,7 +104,7 @@ export default function PdfViewerScreen({ route }) {
       </TouchableOpacity>}
     </View>;
   }
-  if (!source.uri || !protectedScreen) {
+  if (!source.uri || !protectedScreen || initialPage === null) {
     return <View style={styles.center}><ActivityIndicator color={colors.primary}/><Text style={styles.message}>Opening chapter…</Text></View>;
   }
   const markRead = async () => {
@@ -104,9 +127,12 @@ export default function PdfViewerScreen({ route }) {
   };
   return <View style={styles.reader}>
     <View style={styles.documentWrap}>
-      <Pdf source={source} style={styles.document} trustAllCerts={false} maxScale={5}
-        onLoadComplete={total => setPosition({ page: 1, total })}
-        onPageChanged={(page, total) => setPosition({ page, total })}
+      <Pdf source={source} page={initialPage} style={styles.document} trustAllCerts={false} maxScale={5}
+        onLoadComplete={total => setPosition(old => old || { page: initialPage, total })}
+        onPageChanged={(page, total) => {
+          setPosition({ page, total });
+          if (pageKey && page > 0) AsyncStorage.setItem(pageKey, String(page)).catch(() => {});
+        }}
         onError={handlePdfError}/>
       {!!watermarkText && <View pointerEvents="none" style={styles.watermarkLayer}>
         <Text numberOfLines={1} style={styles.watermarkText}>{watermarkText}</Text>
@@ -122,11 +148,13 @@ export default function PdfViewerScreen({ route }) {
       </View>
       <Text style={styles.notice}>Licensed for personal study only. Screenshots and redistribution are disabled where supported.</Text>
     </SafeAreaView>
+    {appState !== 'active' && <View pointerEvents="auto" style={styles.privacyCover}/>}
   </View>;
 }
 
 const styles = StyleSheet.create({
   reader: { flex: 1, backgroundColor: colors.background },
+  privacyCover: { ...StyleSheet.absoluteFillObject, backgroundColor: colors.background, zIndex: 999 },
   documentWrap: { flex: 1 },
   document: { flex: 1, backgroundColor: '#EEE5DE' },
   watermarkLayer: { ...StyleSheet.absoluteFillObject, justifyContent: 'center', alignItems: 'center', opacity: 0.08 },

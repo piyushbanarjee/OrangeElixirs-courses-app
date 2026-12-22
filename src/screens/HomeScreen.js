@@ -15,7 +15,10 @@ export default function HomeScreen({ navigation }) {
       <Text accessibilityRole="header" style={studioStyles.heading}>{course?.title || 'Orange Elixirs course'}</Text>
       {active && <Text style={studioStyles.body}>{access.label}</Text>}
       {course?.description && <Text numberOfLines={3} style={studioStyles.body}>{course.description}</Text>}
-      {error ? <StudioButton title="Refresh course" onPress={reload} secondary/> :
+      {error ? <>
+        <Text accessibilityRole="alert" style={studioStyles.error}>{error}</Text>
+        <StudioButton title="Refresh course" onPress={reload} secondary/>
+      </> :
         <StudioButton title={loading && !course ? 'Loading course…' : active ? 'Continue reading' : 'Explore the course'}
           disabled={loading && !course} onPress={() => navigation.navigate('Courses')}/>}
     </View>

@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { KeyboardAvoidingView, Platform, Text, TextInput, View } from 'react-native';
+import { KeyboardAvoidingView, Text, TextInput, View } from 'react-native';
 import { auth } from '../config/firebase';
 import { validateDisplayName } from '../domain/forumModeration';
 import { studentApi } from '../services/studentApi';
@@ -38,7 +38,7 @@ export default function ChooseNameScreen({ navigation }) {
   };
 
   return (
-    <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
+    <KeyboardAvoidingView style={{ flex: 1 }} behavior="padding">
       <StudioScreen>
         <StudioBrand large/>
         <Text accessibilityRole="header" style={studioStyles.heading}>Choose your name</Text>

@@ -56,9 +56,10 @@ export default function AccountDeletionPage() {
       {!deleted && auth && <>
         <button className="secondary full" disabled={busy} onClick={() => signIn(new GoogleAuthProvider())}>Sign in with Google</button>
         <button className="secondary full" disabled={busy} onClick={() => signIn(new OAuthProvider('apple.com'))}>Sign in with Apple</button>
-        {account && <><p>Signed in as {account.email}</p>
+        {account && <><p>Signed in as {account.email || account.uid}</p>
           <button className="primary full" disabled={busy} onClick={remove}>Schedule deletion</button></>}
       </>}
+      <p className="hint">Signed in with Apple? Delete your account inside the Orange Elixirs mobile app (Settings → Delete account) so your Apple Sign-In authorization token is also revoked.</p>
       {!auth && <p>Account sign-in is temporarily unavailable.</p>}
       {message && <p role="status">{message}</p>}
     </section>

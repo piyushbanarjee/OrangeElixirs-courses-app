@@ -1,33 +1,33 @@
 import React, { useState, useEffect, useRef } from 'react';
-import {
-  View,
-  Text,
-  StyleSheet,
-  TouchableOpacity,
-  Alert,
-} from 'react-native';
+import { Alert, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import { usePreventRemove } from '@react-navigation/native';
 import * as LocalAuthentication from 'expo-local-authentication';
 import { auth } from '../config/firebase';
+import { authorizePinChange, lockSession, unlockSession } from '../security/session';
 import { pinStore } from '../security/pin';
-import { authorizePinChange, unlockSession } from '../security/session';
 import { colors } from '../theme/colors';
 import { signOut } from 'firebase/auth';
 import { GoogleSignin } from '@react-native-google-signin/google-signin';
 import { configureGoogleSignIn } from '../config/google';
 import { identifyPurchases, resetPurchases } from '../services/purchases';
-import { lockSession } from '../security/session';
 
 export default function PinLoginScreen({ navigation, route }) {
   const [pin, setPin] = useState('');
   const [error, setError] = useState('');
   const verifying = useRef(false);
+  const unlockedRef = useRef(false);
+
+  usePreventRemove(Boolean(route.params?.resume) && !unlockedRef.current, () => {});
 
   const completeUnlock = (uid) => {
     unlockSession(uid);
+    unlockedRef.current = true;
     identifyPurchases(uid).catch(() => {});
     if (route.params?.changePin) {
       authorizePinChange(uid);
       navigation.replace('PinSetup');
+    } else if (route.params?.resume && navigation.canGoBack()) {
+      navigation.goBack();
     } else {
       navigation.reset({ index: 0, routes: [{ name: 'Main' }] });
     }
@@ -61,8 +61,7 @@ export default function PinLoginScreen({ navigation, route }) {
       if (result.success) {
         completeUnlock(uid);
       }
-    } catch (err) {
-      console.log('Biometric error during launch:', err);
+    } catch {
     }
   };
 
@@ -100,8 +99,7 @@ export default function PinLoginScreen({ navigation, route }) {
       } else {
         setError('Biometric verification cancelled.');
       }
-    } catch (err) {
-      console.error('Biometric authentication error:', err);
+    } catch {
       setError('An error occurred during verification.');
     }
   };
@@ -140,8 +138,7 @@ export default function PinLoginScreen({ navigation, route }) {
               : 'Incorrect PIN. Please try again.');
             setPin('');
           }
-        } catch (err) {
-          console.error('PIN read error:', err);
+        } catch {
           if (active) { setError('Could not verify your PIN. Please try again.'); setPin(''); }
         } finally {
           verifying.current = false;

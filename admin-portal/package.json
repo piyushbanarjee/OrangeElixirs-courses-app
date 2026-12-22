@@ -12,9 +12,9 @@
   "dependencies": {
     "firebase": "^12.13.0",
     "lucide-react": "^0.468.0",
+    "orangeelixers": "file:..",
     "react": "19.1.0",
-    "react-dom": "19.1.0",
-    "tus-js-client": "^4.3.1"
+    "react-dom": "19.1.0"
   },
   "devDependencies": {
     "@vitejs/plugin-react": "^4.7.0",

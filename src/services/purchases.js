@@ -1,8 +1,9 @@
 import { Platform } from 'react-native';
 import Purchases from 'react-native-purchases';
 import { auth } from '../config/firebase';
+import { classifyPurchaseError } from '../domain/purchaseErrors.mjs';
 
-const useTestStore = Boolean(__DEV__ && process.env.EXPO_PUBLIC_REVENUECAT_TEST_STORE_KEY);
+const useTestStore = Boolean(__DEV__ && process.env.EXPO_PUBLIC_APP_ENV !== 'production' && process.env.EXPO_PUBLIC_REVENUECAT_TEST_STORE_KEY);
 const apiKey = (useTestStore && process.env.EXPO_PUBLIC_REVENUECAT_TEST_STORE_KEY) || Platform.select({
   ios: process.env.EXPO_PUBLIC_REVENUECAT_IOS_KEY || process.env.EXPO_PUBLIC_REVENUECAT_APPLE_KEY,
   android: process.env.EXPO_PUBLIC_REVENUECAT_ANDROID_KEY || process.env.EXPO_PUBLIC_REVENUECAT_GOOGLE_KEY,
@@ -35,7 +36,6 @@ export async function resetPurchases() {
       if (!anonymous) await Purchases.logOut();
     }
   } catch {
-    // Ignore logOut errors during sign-out cleanup.
   }
 }
 
@@ -49,6 +49,16 @@ export async function checkActiveEntitlement() {
   if (!(await identifyPurchases())) return false;
   const info = await Purchases.getCustomerInfo();
   return hasActiveEntitlement(info);
+}
+
+export async function syncEntitlementsSilently() {
+  try {
+    if (!(await identifyPurchases())) return { active: false, customerInfo: null };
+    const customerInfo = await Purchases.getCustomerInfo();
+    return { customerInfo, active: hasActiveEntitlement(customerInfo) };
+  } catch {
+    return { active: false, customerInfo: null };
+  }
 }
 
 export async function fetchOfferings() {
@@ -68,24 +78,6 @@ export async function fetchPass() {
   return products.find(product => product.identifier === productId) || null;
 }
 
-export async function purchasePackage(pkg) {
-  if (!(await identifyPurchases()) || !pkg) throw new Error('Course checkout is unavailable.');
-  const result = await Purchases.purchasePackage(pkg);
-  return {
-    customerInfo: result?.customerInfo || null,
-    active: hasActiveEntitlement(result?.customerInfo),
-  };
-}
-
-export async function purchasePass(product) {
-  if (!(await identifyPurchases()) || product?.identifier !== productId) throw new Error('Course checkout is unavailable.');
-  const result = await Purchases.purchaseStoreProduct(product);
-  return {
-    customerInfo: result?.customerInfo || null,
-    active: hasActiveEntitlement(result?.customerInfo),
-  };
-}
-
 export async function restorePurchases() {
   if (!(await identifyPurchases())) throw new Error('Course checkout is unavailable.');
   const customerInfo = await Purchases.restorePurchases();
@@ -93,6 +85,43 @@ export async function restorePurchases() {
     customerInfo,
     active: hasActiveEntitlement(customerInfo),
   };
+}
+
+async function runStorePurchase(run) {
+  try {
+    const result = await run();
+    return {
+      customerInfo: result?.customerInfo || null,
+      active: hasActiveEntitlement(result?.customerInfo),
+      cancelled: false,
+      pending: false,
+    };
+  } catch (err) {
+    const classified = classifyPurchaseError(err);
+    if (classified.kind === 'cancelled') {
+      return { customerInfo: null, active: false, cancelled: true, pending: false, message: classified.message };
+    }
+    if (classified.kind === 'pending') {
+      return { customerInfo: null, active: false, cancelled: false, pending: true, message: classified.message };
+    }
+    if (classified.kind === 'already_purchased') {
+      const restored = await restorePurchases();
+      return { ...restored, cancelled: false, pending: false, restored: true };
+    }
+    const wrapped = new Error(classified.message);
+    wrapped.purchaseKind = classified.kind;
+    throw wrapped;
+  }
+}
+
+export async function purchasePackage(pkg) {
+  if (!(await identifyPurchases()) || !pkg) throw new Error('Course checkout is unavailable.');
+  return runStorePurchase(() => Purchases.purchasePackage(pkg));
+}
+
+export async function purchasePass(product) {
+  if (!(await identifyPurchases()) || product?.identifier !== productId) throw new Error('Course checkout is unavailable.');
+  return runStorePurchase(() => Purchases.purchaseStoreProduct(product));
 }
 
 export const restorePass = restorePurchases;

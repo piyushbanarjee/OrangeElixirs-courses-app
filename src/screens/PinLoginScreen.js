@@ -3,17 +3,20 @@ import { Alert, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { usePreventRemove } from '@react-navigation/native';
 import * as LocalAuthentication from 'expo-local-authentication';
 import { auth } from '../config/firebase';
-import { authorizePinChange, lockSession, unlockSession } from '../security/session';
+import { authorizePinChange, consumePendingNavigation, lockSession, unlockSession } from '../security/session';
+import { getBiometricAvailability, isBiometricEnabled } from '../security/biometrics';
 import { pinStore } from '../security/pin';
 import { colors } from '../theme/colors';
 import { signOut } from 'firebase/auth';
 import { GoogleSignin } from '@react-native-google-signin/google-signin';
 import { configureGoogleSignIn } from '../config/google';
+import { clearUserPdfCache } from '../services/pdfCache';
 import { identifyPurchases, resetPurchases } from '../services/purchases';
 
 export default function PinLoginScreen({ navigation, route }) {
   const [pin, setPin] = useState('');
   const [error, setError] = useState('');
+  const [biometricsReady, setBiometricsReady] = useState(false);
   const verifying = useRef(false);
   const unlockedRef = useRef(false);
 
@@ -29,13 +32,38 @@ export default function PinLoginScreen({ navigation, route }) {
     } else if (route.params?.resume && navigation.canGoBack()) {
       navigation.goBack();
     } else {
-      navigation.reset({ index: 0, routes: [{ name: 'Main' }] });
+      const pending = consumePendingNavigation();
+      if (pending?.name === 'Main') {
+        navigation.reset({ index: 0, routes: [{ name: 'Main', params: pending.params }] });
+      } else if (pending?.name) {
+        navigation.reset({
+          index: 1,
+          routes: [{ name: 'Main' }, { name: pending.name, params: pending.params }],
+        });
+      } else {
+        navigation.reset({ index: 0, routes: [{ name: 'Main' }] });
+      }
     }
   };
 
   useEffect(() => {
-    // Automatically trigger biometric lock screen on launch if supported
-    triggerBiometricAuth();
+    let active = true;
+    const initBiometrics = async () => {
+      const uid = auth.currentUser?.uid;
+      if (!uid) { navigation.replace('SignUp'); return; }
+      if (!await pinStore.hasPin(uid)) { navigation.replace('PinSetup'); return; }
+      const [{ available }, enabled] = await Promise.all([
+        getBiometricAvailability(),
+        isBiometricEnabled(uid),
+      ]);
+      if (!active) return;
+      setBiometricsReady(available);
+      if (available && enabled) {
+        await triggerBiometricAuth();
+      }
+    };
+    initBiometrics();
+    return () => { active = false; };
   }, []);
 
   const triggerBiometricAuth = async () => {
@@ -43,19 +71,13 @@ export default function PinLoginScreen({ navigation, route }) {
       const uid = auth.currentUser?.uid;
       if (!uid) { navigation.replace('SignUp'); return; }
       if (!await pinStore.hasPin(uid)) { navigation.replace('PinSetup'); return; }
-      // 1. Check if hardware supports biometrics
-      const hasHardware = await LocalAuthentication.hasHardwareAsync();
-      if (!hasHardware) return;
+      const { available } = await getBiometricAvailability();
+      if (!available) return;
 
-      // 2. Check if any fingerprints/faces are enrolled
-      const isEnrolled = await LocalAuthentication.isEnrolledAsync();
-      if (!isEnrolled) return;
-
-      // 3. Trigger authentic prompt
       const result = await LocalAuthentication.authenticateAsync({
         promptMessage: 'Sign in to Orange Elixirs',
         fallbackLabel: 'Use PIN Passcode',
-        disableDeviceFallback: true, // We want to use our custom PIN keypad as fallback
+        disableDeviceFallback: true,
       });
 
       if (result.success) {
@@ -213,17 +235,19 @@ export default function PinLoginScreen({ navigation, route }) {
       </View>
 
       {/* Fingerprint */}
-      <TouchableOpacity 
+      {biometricsReady && <TouchableOpacity 
         accessibilityRole="button"
         accessibilityLabel="Unlock with fingerprint or biometrics"
         style={styles.fingerprintContainer}
         onPress={handleManualBiometricPress}
       >
         <Text style={styles.fingerprintIcon}>👆</Text>
-        <Text style={styles.fingerprintText}>USE FINGERPRINT</Text>
-      </TouchableOpacity>
+        <Text style={styles.fingerprintText}>USE BIOMETRICS</Text>
+      </TouchableOpacity>}
 
       <TouchableOpacity accessibilityRole="button" accessibilityLabel="Forgot PIN? Sign in with Google again" onPress={async () => {
+        const uid = auth.currentUser?.uid;
+        if (uid) await clearUserPdfCache(uid).catch(() => {});
         lockSession();
         try {
           await resetPurchases();

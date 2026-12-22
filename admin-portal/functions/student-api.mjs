@@ -3,11 +3,11 @@ import { randomUUID } from 'node:crypto';
 import { applyTesterGrant, testerEmail, testerGrantRef } from './tester-grants.mjs';
 import { AppError, requireValue, id, text, isBannedText, validateDisplayName, userTagForUid } from './domain.mjs';
 import { createDeletionRequests } from './account-deletion.mjs';
-import { accessState, courseMetadata, hasChapterAccess, normalizeChapters } from './course-access.mjs';
+import { accessState, courseMetadata, hasChapterAccess, mediaVersionForChapter, normalizeChapters } from './course-access.mjs';
 
 const RATE_WINDOW_MS = 10 * 60000;
 const NAME_COOLDOWN_MS = 24 * 60 * 60 * 1000;
-const RATE_LIMITS = { post: 5, comment: 20, report: 10, search: 30 };
+const RATE_LIMITS = { post: 5, comment: 20, report: 10, search: 30, like: 60 };
 
 const safeName = n => {
   try {
@@ -17,12 +17,28 @@ const safeName = n => {
   }
 };
 
-export function createStudentApi({ db, auth, signMedia, chapterCourseId, deletionWorkerEnabled = true, appleTokens, now = Date.now, logger = console }) {
+export function createStudentApi({
+  db,
+  auth,
+  signMedia,
+  chapterCourseId,
+  deletionWorkerEnabled = true,
+  appleTokens,
+  appCheck = null,
+  enforceAppCheck = false,
+  now = Date.now,
+  logger = console,
+}) {
   const app = express();
   app.disable('x-powered-by');
   app.use((req, res, next) => { res.set('Cache-Control', 'no-store'); res.set('X-Content-Type-Options', 'nosniff'); next(); });
   app.use((req, res, next) => {
     (async () => {
+      if (enforceAppCheck) {
+        const appCheckToken = req.get('x-firebase-appcheck') || '';
+        requireValue(appCheckToken && typeof appCheck?.verifyToken === 'function', 'App integrity check failed. Update the app and retry.', 401);
+        try { await appCheck.verifyToken(appCheckToken); } catch { throw new AppError(401, 'App integrity check failed. Update the app and retry.'); }
+      }
       const token = /^Bearer (.+)$/.exec(req.get('authorization') || '')?.[1];
       requireValue(token, 'Please sign in with Google.', 401);
       let user;
@@ -260,7 +276,16 @@ export function createStudentApi({ db, auth, signMedia, chapterCourseId, deletio
     const pdf = kind === 'pdf' && module.pdfUrl ? await signMedia(module.pdfUrl, expiry) : null;
     const validUntil = Math.min(...[video, pdf].filter(Boolean).map(m => Date.parse(m.expiresAt)));
     requireValue(Number.isFinite(validUntil), 'There are no files for this lesson yet.', 404);
-    res.json({ videoUrl: video?.url || null, pdfUrl: pdf?.url || null, validUntil: new Date(validUntil).toISOString(), expiresInSeconds: Math.max(0, Math.floor((validUntil - now()) / 1000)), serverNow: new Date(now()).toISOString() });
+    res.json({
+      videoUrl: video?.url || null,
+      pdfUrl: pdf?.url || null,
+      mediaVersion: kind === 'pdf' ? mediaVersionForChapter(module.pdfUrl, course.updatedAt) : null,
+      isFree: Boolean(module.isFree),
+      accessExpiresAt: enrollment?.expiresAt || null,
+      validUntil: new Date(validUntil).toISOString(),
+      expiresInSeconds: Math.max(0, Math.floor((validUntil - now()) / 1000)),
+      serverNow: new Date(now()).toISOString(),
+    });
   }));
   app.post('/courses/:id/progress', route(async (req, res) => {
     if (req.reviewGrant) return res.json({ ok: true });
@@ -325,7 +350,7 @@ export function createStudentApi({ db, auth, signMedia, chapterCourseId, deletio
           authorTag: official ? null : (data.authorTag || (data.authorUid ? userTagForUid(data.authorUid) : null)),
         };
       })
-      .filter(p => p.deleted !== true && (!q || `${p.title || ''} ${p.username || ''}`.toLowerCase().includes(q)))
+      .filter(p => p.deleted !== true && p.hidden !== true && (!q || `${p.title || ''} ${p.username || ''}`.toLowerCase().includes(q)))
       .slice(0, 50);
     res.json({ items });
   }));
@@ -397,11 +422,12 @@ export function createStudentApi({ db, auth, signMedia, chapterCourseId, deletio
     const postId = id(req.params.postId);
     const time = now();
     const result = await db.runTransaction(async tx => {
-      await readForumParticipant(tx, req.uid, time);
+      const { commitLimit } = await readForumParticipant(tx, req.uid, time, 'like');
       const postRef = db.doc(`forum_posts/${postId}`);
       const likeRef = postRef.collection('likes').doc(req.uid);
       const [postSnap, likeSnap] = await tx.getAll(postRef, likeRef);
       requireValue(postSnap.exists && postSnap.data().deleted !== true, 'Discussion not found.', 404);
+      commitLimit();
       const currentLikes = Number.isFinite(postSnap.data().likes) ? postSnap.data().likes : 0;
       if (likeSnap.exists) {
         const likes = Math.max(0, currentLikes - 1);
@@ -480,11 +506,12 @@ export function createStudentApi({ db, auth, signMedia, chapterCourseId, deletio
     const commentId = id(req.params.commentId);
     const time = now();
     const result = await db.runTransaction(async tx => {
-      await readForumParticipant(tx, req.uid, time);
+      const { commitLimit } = await readForumParticipant(tx, req.uid, time, 'like');
       const commentRef = db.doc(`forum_posts/${postId}/comments/${commentId}`);
       const likeRef = commentRef.collection('likes').doc(req.uid);
       const [commentSnap, likeSnap] = await tx.getAll(commentRef, likeRef);
       requireValue(commentSnap.exists && commentSnap.data().deleted !== true, 'Reply not found.', 404);
+      commitLimit();
       const currentLikes = Number.isFinite(commentSnap.data().likes) ? commentSnap.data().likes : 0;
       if (likeSnap.exists) {
         const likes = Math.max(0, currentLikes - 1);

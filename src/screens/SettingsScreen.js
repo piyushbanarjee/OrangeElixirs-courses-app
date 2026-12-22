@@ -1,14 +1,19 @@
-import React, { useRef, useState } from 'react';
-import { Alert, Platform, Text, View } from 'react-native';
+import React, { useEffect, useRef, useState } from 'react';
+import { Alert, Platform, StyleSheet, Switch, Text, View } from 'react-native';
 import { signOut } from 'firebase/auth';
 import { auth } from '../config/firebase';
 import { confirmAccountIdentity, linkIdentity } from '../services/accountIdentity';
 import { studentApi } from '../services/studentApi';
+import { clearUserPdfCache } from '../services/pdfCache';
+import { getBiometricAvailability, isBiometricEnabled, setBiometricEnabled } from '../security/biometrics';
 import { lockSession } from '../security/session';
 import { resetPurchases } from '../services/purchases';
-import { StudioButton, StudioScreen, studioStyles } from '../components/StudioScreen';
+import { StudioButton, StudioScreen, studio, studioStyles } from '../components/StudioScreen';
+import { colors } from '../theme/colors';
 
 async function leaveAccount(navigation) {
+  const uid = auth.currentUser?.uid;
+  if (uid) await clearUserPdfCache(uid).catch(() => {});
   await resetPurchases();
   await signOut(auth);
   lockSession();
@@ -19,12 +24,18 @@ export function AccountSettingsScreen({ navigation }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const inFlight = useRef(false);
+
   function confirm() {
-    Alert.alert('Schedule account deletion?', 'Your account will be deleted after 30 days. Sign in again before the deadline to cancel the request.', [
-      { text: 'Keep account', style: 'cancel' },
-      { text: 'Schedule deletion', style: 'destructive', onPress: schedule },
-    ]);
+    Alert.alert(
+      'Schedule account deletion?',
+      'Your account will be deleted after 30 days. Sign in again before the deadline to cancel the request.',
+      [
+        { text: 'Keep account', style: 'cancel' },
+        { text: 'Schedule deletion', style: 'destructive', onPress: schedule },
+      ],
+    );
   }
+
   async function schedule() {
     if (inFlight.current) return;
     inFlight.current = true;
@@ -39,10 +50,14 @@ export function AccountSettingsScreen({ navigation }) {
         confirm: true,
         ...(authorizationCode ? { appleAuthorizationCode: authorizationCode } : {}),
       });
-      Alert.alert('Deletion scheduled', 'Your account is scheduled for deletion on ' +
-        new Date(deleteAfter).toLocaleString() + '. Sign back in before then to cancel.',
+      await clearUserPdfCache(user.uid).catch(() => {});
+      Alert.alert(
+        'Deletion scheduled',
+        'Your account is scheduled for deletion on ' +
+          new Date(deleteAfter).toLocaleString() + '. Sign back in before then to cancel.',
         [{ text: 'Sign out', onPress: () => leaveAccount(navigation).catch(e => setError(e.message)) }],
-        { cancelable: false });
+        { cancelable: false },
+      );
     } catch (e) {
       if (e.code !== 'ERR_REQUEST_CANCELED') setError(e.message || 'Could not schedule deletion.');
     } finally {
@@ -50,52 +65,124 @@ export function AccountSettingsScreen({ navigation }) {
       setBusy(false);
     }
   }
-  return <StudioScreen header>
-    <Text accessibilityRole="header" style={studioStyles.heading}>Account</Text>
-    <View style={studioStyles.card}>
-      <Text style={studioStyles.label}>Delete account</Text>
-      <Text style={studioStyles.body}>Deletion removes your profile, course access and forum content after 30 days. Signing back in before the deadline cancels it.</Text>
-      {!!error && <Text accessibilityRole="alert" style={studioStyles.error}>{error}</Text>}
-      <StudioButton title={busy ? 'Scheduling…' : 'Request account deletion'} disabled={busy} secondary onPress={confirm}/>
-    </View>
-  </StudioScreen>;
+
+  return (
+    <StudioScreen header>
+      <Text accessibilityRole="header" style={studioStyles.heading}>Account</Text>
+      <View style={studioStyles.card}>
+        <Text style={studioStyles.label}>Delete account</Text>
+        <Text style={studioStyles.body}>
+          Deletion removes your profile, course access and forum content after 30 days. Signing back in before the deadline cancels it.
+        </Text>
+        {!!error && <Text accessibilityRole="alert" style={studioStyles.error}>{error}</Text>}
+        <StudioButton
+          title={busy ? 'Scheduling…' : 'Request account deletion'}
+          disabled={busy}
+          secondary
+          onPress={confirm}
+        />
+      </View>
+    </StudioScreen>
+  );
 }
 
 export default function SettingsScreen({ navigation }) {
   const [busy, setBusy] = useState(false);
   const [version, setVersion] = useState(0);
+  const [biometricsAvailable, setBiometricsAvailable] = useState(false);
+  const [biometricOn, setBiometricOn] = useState(false);
   const user = auth.currentUser;
+  const uid = user?.uid || '';
   const providers = new Set(user?.providerData.map(provider => provider.providerId));
   const reviewer = providers.has('password');
 
+  useEffect(() => {
+    let active = true;
+    if (!uid) return undefined;
+    Promise.all([getBiometricAvailability(), isBiometricEnabled(uid)]).then(([availability, enabled]) => {
+      if (!active) return;
+      setBiometricsAvailable(availability.available);
+      setBiometricOn(availability.available && enabled);
+    });
+    return () => { active = false; };
+  }, [uid]);
+
+  const toggleBiometrics = async next => {
+    if (!uid) return;
+    setBiometricOn(next);
+    await setBiometricEnabled(uid, next).catch(() => {});
+  };
+
   async function link(provider) {
     setBusy(true);
-    try { await linkIdentity(provider); setVersion(version + 1); Alert.alert('Sign-in linked'); }
-    catch (e) { if (e.code !== 'ERR_REQUEST_CANCELED') Alert.alert('Could not link sign-in', e.message); }
-    finally { setBusy(false); }
+    try {
+      await linkIdentity(provider);
+      setVersion(version + 1);
+      Alert.alert('Sign-in linked');
+    } catch (e) {
+      if (e.code !== 'ERR_REQUEST_CANCELED') Alert.alert('Could not link sign-in', e.message);
+    } finally {
+      setBusy(false);
+    }
   }
 
-  return <StudioScreen header>
-    <Text accessibilityRole="header" style={studioStyles.heading}>Settings</Text>
-    <View style={studioStyles.card}>
-      <Text accessibilityRole="header" style={studioStyles.label}>Sign-in and security</Text>
-      <StudioButton title="Change PIN" secondary onPress={() => navigation.navigate('PinLogin', { changePin: true })}/>
-      {Platform.OS === 'ios' && !reviewer && !providers.has('apple.com') &&
-        <StudioButton title="Link Apple sign-in" secondary disabled={busy} onPress={() => link('apple.com')}/>}
-      {Platform.OS === 'ios' && !reviewer && !providers.has('google.com') &&
-        <StudioButton title="Link Google sign-in" secondary disabled={busy} onPress={() => link('google.com')}/>}
-    </View>
-    <View style={studioStyles.card}>
-      <Text accessibilityRole="header" style={studioStyles.label}>Notifications</Text>
-      <StudioButton title="Open inbox" secondary onPress={() => navigation.navigate('Notifications')}/>
-    </View>
-    <View style={studioStyles.card}>
-      <Text accessibilityRole="header" style={studioStyles.label}>Account and privacy</Text>
-      <StudioButton title="Blocked users" secondary onPress={() => navigation.navigate('BlockedUsers')}/>
-      <StudioButton title="Legal & policies" secondary onPress={() => navigation.navigate('Legal')}/>
-      {!reviewer && <StudioButton title="Account options" secondary onPress={() => navigation.navigate('AccountSettings')}/>}
-      <StudioButton title="Sign out" secondary onPress={() => leaveAccount(navigation)
-        .catch(e => Alert.alert('Could not sign out', e.message))}/>
-    </View>
-  </StudioScreen>;
+  return (
+    <StudioScreen header>
+      <Text accessibilityRole="header" style={studioStyles.heading}>Settings</Text>
+      <View style={studioStyles.card}>
+        <Text accessibilityRole="header" style={studioStyles.label}>Sign-in and security</Text>
+        <StudioButton title="Change PIN" secondary onPress={() => navigation.navigate('PinLogin', { changePin: true })}/>
+        {biometricsAvailable && (
+          <View style={styles.toggleRow}>
+            <View style={{ flex: 1, gap: 2 }}>
+              <Text style={styles.toggleLabel}>Biometric unlock</Text>
+              <Text style={styles.toggleHint}>Use Face ID or Fingerprint before entering PIN</Text>
+            </View>
+            <Switch
+              accessibilityLabel="Biometric unlock"
+              value={biometricOn}
+              onValueChange={toggleBiometrics}
+              trackColor={{ false: '#D6D1CB', true: colors.peach }}
+              thumbColor={biometricOn ? colors.brandPrimary : '#f4f3f4'}
+            />
+          </View>
+        )}
+        {Platform.OS === 'ios' && !reviewer && !providers.has('apple.com') && (
+          <StudioButton title="Link Apple sign-in" secondary disabled={busy} onPress={() => link('apple.com')}/>
+        )}
+        {Platform.OS === 'ios' && !reviewer && !providers.has('google.com') && (
+          <StudioButton title="Link Google sign-in" secondary disabled={busy} onPress={() => link('google.com')}/>
+        )}
+      </View>
+      <View style={studioStyles.card}>
+        <Text accessibilityRole="header" style={studioStyles.label}>Notifications</Text>
+        <StudioButton title="Open inbox" secondary onPress={() => navigation.navigate('Notifications')}/>
+      </View>
+      <View style={studioStyles.card}>
+        <Text accessibilityRole="header" style={studioStyles.label}>Account and privacy</Text>
+        <StudioButton title="Blocked users" secondary onPress={() => navigation.navigate('BlockedUsers')}/>
+        <StudioButton title="Legal & policies" secondary onPress={() => navigation.navigate('Legal')}/>
+        {!reviewer && <StudioButton title="Account options" secondary onPress={() => navigation.navigate('AccountSettings')}/>}
+        <StudioButton
+          title="Sign out"
+          secondary
+          onPress={() => leaveAccount(navigation).catch(e => Alert.alert('Could not sign out', e.message))}
+        />
+      </View>
+    </StudioScreen>
+  );
 }
+
+const styles = StyleSheet.create({
+  toggleRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 12,
+    paddingTop: 6,
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderColor: studio.line,
+  },
+  toggleLabel: { fontSize: 15, fontWeight: '600', color: studio.ink },
+  toggleHint: { fontSize: 13, color: studio.muted },
+});

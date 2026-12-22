@@ -1,17 +1,19 @@
-import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
-import { ActivityIndicator, AppState, Platform, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
+import { ActivityIndicator, AppState, BackHandler, Platform, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { useIsFocused } from '@react-navigation/native';
+import { useFocusEffect, useIsFocused } from '@react-navigation/native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import * as ScreenCapture from 'expo-screen-capture';
 import Pdf from 'react-native-pdf';
 import { auth } from '../config/firebase';
 import { useLessonMedia } from '../hooks/useLessonMedia';
+import { removeCachedChapterPdf } from '../services/pdfCache';
 import { studentApi } from '../services/studentApi';
+import { triggerSuccessHaptic } from '../utils/haptics';
 import { colors } from '../theme/colors';
 import { studio } from '../components/StudioScreen';
 
-export default function PdfViewerScreen({ route }) {
+export default function PdfViewerScreen({ route, navigation }) {
   const { courseId, moduleId, completed } = route.params || {};
   const focused = useIsFocused();
   const captureKey = useId();
@@ -35,6 +37,19 @@ export default function PdfViewerScreen({ route }) {
     const sub = AppState.addEventListener('change', state => setAppState(state));
     return () => sub.remove();
   }, []);
+
+  useFocusEffect(
+    useCallback(() => {
+      const sub = BackHandler.addEventListener('hardwareBackPress', () => {
+        if (navigation?.canGoBack?.()) {
+          navigation.goBack();
+          return true;
+        }
+        return false;
+      });
+      return () => sub.remove();
+    }, [navigation]),
+  );
 
   useEffect(() => {
     let active = true;
@@ -86,6 +101,7 @@ export default function PdfViewerScreen({ route }) {
         }
       } catch (e) {
         if (active && (e.status === 401 || e.status === 403)) {
+          if (uid) removeCachedChapterPdf(uid, courseId, moduleId).catch(() => {});
           setAccessError(e.message || 'Your course access has expired.');
         }
       }
@@ -97,20 +113,21 @@ export default function PdfViewerScreen({ route }) {
 
   const message = protectionError || accessError || error || viewerError;
   if (message) {
-    return <View style={styles.center}>
+    return <SafeAreaView edges={['bottom', 'left', 'right']} style={styles.center}>
       <Text style={styles.message}>{message}</Text>
-      {!protectionError && !accessError && <TouchableOpacity accessibilityRole="button" onPress={() => { setPosition(null); setViewerError(''); setAccessError(''); retry(); }}>
+      {!protectionError && !accessError && <TouchableOpacity accessibilityRole="button" style={styles.retryButton} onPress={() => { setPosition(null); setViewerError(''); setAccessError(''); retry(); }}>
         <Text style={styles.retry}>Retry chapter</Text>
       </TouchableOpacity>}
-    </View>;
+    </SafeAreaView>;
   }
   if (!source.uri || !protectedScreen || initialPage === null) {
-    return <View style={styles.center}><ActivityIndicator color={colors.primary}/><Text style={styles.message}>Opening chapter…</Text></View>;
+    return <SafeAreaView edges={['bottom', 'left', 'right']} style={styles.center}><ActivityIndicator color={colors.primary}/><Text style={styles.message}>Opening chapter…</Text></SafeAreaView>;
   }
   const markRead = async () => {
     setReadStatus('Saving…');
     try {
       await studentApi('/courses/' + encodeURIComponent(courseId) + '/progress', { moduleId });
+      triggerSuccessHaptic();
       setReadStatus('Marked as read');
     } catch {
       setReadStatus('Could not save. Try again.');
@@ -139,6 +156,18 @@ export default function PdfViewerScreen({ route }) {
       </View>}
     </View>
     <SafeAreaView edges={['bottom', 'left', 'right']} style={styles.footer}>
+      {media?.isOfflineCopy && (
+        <View style={styles.offlineBanner}>
+          <Text style={styles.offlineLabel}>
+            {media.offlineFallback ? 'Offline copy available · Viewing saved PDF' : 'Offline copy available'}
+          </Text>
+          {media.offlineFallback && (
+            <TouchableOpacity accessibilityRole="button" onPress={retry} style={styles.offlineRetry}>
+              <Text style={styles.retry}>Sync now</Text>
+            </TouchableOpacity>
+          )}
+        </View>
+      )}
       <View style={styles.controls}>
         <Text style={styles.page}>{position ? `Page ${position.page} of ${position.total}` : 'Loading pages…'}</Text>
         <TouchableOpacity accessibilityRole="button" accessibilityLabel={readStatus || 'Mark as read'} style={styles.readButton} onPress={markRead}
@@ -166,5 +195,9 @@ const styles = StyleSheet.create({
   notice: { color: studio.muted, fontSize: 11, paddingHorizontal: 16, paddingBottom: 8 },
   center: { flex: 1, backgroundColor: colors.background, padding: 24, alignItems: 'center', justifyContent: 'center', gap: 16 },
   message: { color: colors.textDark, textAlign: 'center' },
+  retryButton: { minHeight: 44, paddingHorizontal: 18, justifyContent: 'center', borderRadius: 10, borderWidth: 1, borderColor: studio.line, backgroundColor: '#fff' },
   retry: { color: studio.orange, fontWeight: '600' },
+  offlineBanner: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 16, paddingTop: 8, gap: 12 },
+  offlineLabel: { color: '#366929', fontSize: 12, fontWeight: '600', flex: 1 },
+  offlineRetry: { minHeight: 36, justifyContent: 'center', paddingHorizontal: 8 },
 });

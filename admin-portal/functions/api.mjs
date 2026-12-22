@@ -60,7 +60,14 @@ export function createApi({ db, auth, storage, allowedOrigins = [], chapterCours
     media: { pdf: Boolean(storage?.configured) } })));
   app.get('/tester-grants', route(async (req, res) => {
     assertRole(req.actor, true);
-    res.json(await page('tester_grants', req.query.cursor));
+    const grants = await page('tester_grants', req.query.cursor);
+    if (req.query.includeAudit !== '1') return res.json(grants);
+    const auditSnap = await db.collection('admin_audit').orderBy('createdAt', 'desc').limit(50).get();
+    const audit = auditSnap.docs
+      .map(d => ({ ...d.data(), id: d.id }))
+      .filter(entry => entry.action === 'tester.invite' || entry.action === 'tester.revoke')
+      .slice(0, 20);
+    res.json({ ...grants, audit });
   }));
   app.post('/tester-grants', route(async (req, res) => {
     const email = testerEmail(req.body.email);
@@ -70,8 +77,20 @@ export function createApi({ db, auth, storage, allowedOrigins = [], chapterCours
       'Choose 1 to 365 days of tester access.');
     const ref = testerGrantRef(db, email);
     await commit(req.actor, true, 'tester.invite', ref.id, async tx => {
+      const existing = await tx.get(ref);
       const time = Date.now();
-      tx.set(ref, { email, courseId: chapterCourseId, expiresAtMs: time + validity * 86400000, updatedAtMs: time });
+      tx.set(ref, {
+        email,
+        courseId: chapterCourseId,
+        expiresAtMs: time + validity * 86400000,
+        updatedAtMs: time,
+        grantedBy: req.actor.uid,
+        grantedByEmail: req.actor.email || null,
+        revokedAtMs: null,
+        revokedBy: null,
+        revokedByEmail: null,
+        ...(!existing.exists ? { createdAtMs: time } : {}),
+      }, { merge: true });
     });
     res.status(201).json({ ok: true });
   }));
@@ -79,14 +98,64 @@ export function createApi({ db, auth, storage, allowedOrigins = [], chapterCours
     const ref = db.doc('tester_grants/' + id(req.params.id));
     await commit(req.actor, true, 'tester.revoke', ref.id, async tx => {
       requireValue((await tx.get(ref)).exists, 'Tester invitation not found.', 404);
-      tx.update(ref, { revokedAtMs: Date.now() });
+      tx.update(ref, {
+        revokedAtMs: Date.now(),
+        revokedBy: req.actor.uid,
+        revokedByEmail: req.actor.email || null,
+      });
     });
     res.json({ ok: true });
   }));
   app.get('/overview', route(async (req, res) => {
     const collections = ['users', 'courses', 'reports'];
-    const results = await Promise.all(collections.map(c => db.collection(c).count().get()));
-    res.json(Object.fromEntries(collections.map((c, i) => [c, results[i].data().count])));
+    const [counts, openReportsSnap, coursesSnap, recentForumSnap, conversionsSnap] = await Promise.all([
+      Promise.all(collections.map(c => db.collection(c).count().get())),
+      db.collection('reports').where('status', '==', 'open').count().get(),
+      db.collection('courses').limit(20).get(),
+      db.collection('forum_posts').orderBy('createdAt', 'desc').limit(10).get(),
+      req.actor.role === 'owner'
+        ? db.collection('store_transactions').orderBy('updatedAt', 'desc').limit(8).get().catch(() => ({ docs: [] }))
+        : Promise.resolve({ docs: [] }),
+    ]);
+    const summary = Object.fromEntries(collections.map((c, i) => [c, counts[i].data().count]));
+    const courseDocs = coursesSnap.docs.map(d => ({ ...d.data(), id: d.id }));
+    const publishedCourses = courseDocs.filter(c => !c.status || c.status === 'published').length;
+    let freeChapters = 0;
+    let paidChapters = 0;
+    for (const course of courseDocs) {
+      for (const ch of normalizeChapters(course.modules)) {
+        if (ch.isFree) freeChapters += 1;
+        else paidChapters += 1;
+      }
+    }
+    const recentForum = recentForumSnap.docs
+      .map(d => ({ ...d.data(), id: d.id }))
+      .filter(p => p.deleted !== true && p.hidden !== true)
+      .slice(0, 5)
+      .map(p => ({ id: p.id, title: p.title, username: p.username, official: Boolean(p.official), comments: p.comments || 0, createdAt: p.createdAt }));
+    const recentConversions = conversionsSnap.docs.map(d => {
+      const tx = d.data();
+      return {
+        id: d.id.slice(0, 10),
+        courseId: tx.courseId || chapterCourseId || null,
+        source: tx.source || null,
+        type: tx.type || null,
+        status: tx.status || 'completed',
+        environment: tx.environment || null,
+        pricePaise: tx.pricePaise ?? null,
+        currency: tx.currency || null,
+        updatedAt: tx.updatedAt || null,
+      };
+    });
+    res.json({
+      ...summary,
+      openReports: openReportsSnap.data().count,
+      publishedCourses,
+      freeChapters,
+      paidChapters,
+      recentForum,
+      recentConversions,
+    });
   }));
   const redactUserForActor = (record, actor) => {
     if (!record || actor.role === 'owner') return record;
@@ -151,9 +220,9 @@ export function createApi({ db, auth, storage, allowedOrigins = [], chapterCours
         return res.json({ ...result, items });
       }
       if (name === 'reports') {
-        if (q || (status && ['open', 'resolved'].includes(status))) {
+        if (q || (status && ['open', 'resolved', 'dismissed'].includes(status))) {
           let query = db.collection('reports');
-          if (status && ['open', 'resolved'].includes(status)) query = query.where('status', '==', status);
+          if (status && ['open', 'resolved', 'dismissed'].includes(status)) query = query.where('status', '==', status);
           const snapshot = await query.orderBy('createdAt', 'desc').limit(q ? 250 : 50).get();
           const items = snapshot.docs
             .map(d => ({ ...d.data(), id: d.id }))
@@ -299,14 +368,20 @@ export function createApi({ db, auth, storage, allowedOrigins = [], chapterCours
   }));
   app.post('/users/:id/moderate', route(async (req, res) => {
     const uid = id(req.params.id); const action = moderatorAction(req.body);
+    const reportId = req.body.reportId ? id(req.body.reportId) : null;
     await commit(req.actor, false, `user.${req.body.action}`, uid, async tx => {
       const ref = db.doc(`users/${uid}`); const target = await tx.get(ref);
       const staff = await tx.get(db.doc(`staff/${uid}`));
+      const reportRef = reportId ? db.doc(`reports/${reportId}`) : null;
+      const reportSnap = reportRef ? await tx.get(reportRef) : null;
       requireValue(target.exists, 'Student not found.', 404);
       requireValue(!staff.exists || staff.data().active === false, 'Staff accounts cannot be moderated through student controls.', 403);
       if (req.body.action !== 'warn') tx.update(ref, { blockedUntil: action.blockedUntil, isBlockedIndefinitely: action.isBlockedIndefinitely });
       tx.create(ref.collection('notifications').doc(), { message: `${req.body.action === 'warn' ? 'Warning' : req.body.action === 'restore' ? 'Forum access restored' : 'Forum access suspended'}: ${action.reason}`,
         read: false, createdAt: new Date().toISOString(), type: 'moderation' });
+      if (reportSnap?.exists) {
+        tx.update(reportRef, { status: 'resolved', resolution: action.reason, resolvedBy: req.actor.uid, resolvedAt: new Date().toISOString() });
+      }
     });
     res.json({ ok: true });
   }));
@@ -339,19 +414,42 @@ export function createApi({ db, auth, storage, allowedOrigins = [], chapterCours
     });
     res.json({ ok: true });
   }));
+  app.post('/content/hide', route(async (req, res) => {
+    const postId = id(req.body.postId); const commentId = req.body.commentId ? id(req.body.commentId) : null;
+    const reason = text(req.body.reason || 'Hidden by moderator', 'Reason', 1500);
+    const reportId = req.body.reportId ? id(req.body.reportId) : null;
+    const path = commentId ? `forum_posts/${postId}/comments/${commentId}` : `forum_posts/${postId}`;
+    await commit(req.actor, false, 'content.hide', path, async tx => {
+      const ref = db.doc(path);
+      const reportRef = reportId ? db.doc(`reports/${reportId}`) : null;
+      const [target, reportSnap] = reportRef ? await tx.getAll(ref, reportRef) : [await tx.get(ref), null];
+      requireValue(target.exists, 'Content not found.', 404);
+      tx.update(ref, { hidden: true, moderatedAt: new Date().toISOString(), moderationReason: reason });
+      if (reportSnap?.exists) {
+        tx.update(reportRef, { status: 'resolved', resolution: reason, resolvedBy: req.actor.uid, resolvedAt: new Date().toISOString() });
+      }
+    });
+    res.json({ ok: true });
+  }));
   app.post('/content/remove', route(async (req, res) => {
     const postId = id(req.body.postId); const commentId = req.body.commentId ? id(req.body.commentId) : null;
     const reason = text(req.body.reason, 'Removal reason', 1500);
+    const reportId = req.body.reportId ? id(req.body.reportId) : null;
     const path = commentId ? `forum_posts/${postId}/comments/${commentId}` : `forum_posts/${postId}`;
     await commit(req.actor, false, 'content.remove', path, async tx => {
       const ref = db.doc(path);
       const postRef = db.doc(`forum_posts/${postId}`);
+      const reportRef = reportId ? db.doc(`reports/${reportId}`) : null;
       const target = await tx.get(ref); requireValue(target.exists, 'Content not found.', 404);
       const post = commentId ? await tx.get(postRef) : null;
+      const reportSnap = reportRef ? await tx.get(reportRef) : null;
       const wasDeleted = target.data().deleted === true;
       tx.update(ref, { deleted: true, ...(commentId ? { text: '[removed by moderator]' } : { title: '[removed by moderator]', preview: '' }), moderatedAt: new Date().toISOString() });
       if (commentId && !wasDeleted && post?.exists) {
         tx.update(postRef, { comments: Math.max(0, (post.data().comments || 0) - 1) });
+      }
+      if (reportSnap?.exists) {
+        tx.update(reportRef, { status: 'resolved', resolution: reason, resolvedBy: req.actor.uid, resolvedAt: new Date().toISOString() });
       }
       const uid = target.data().authorUid;
       if (uid && uid !== req.actor.uid) tx.create(db.collection(`users/${uid}/notifications`).doc(), { type: 'moderation', read: false,
@@ -360,12 +458,14 @@ export function createApi({ db, auth, storage, allowedOrigins = [], chapterCours
     res.json({ ok: true });
   }));
   app.post('/reports/:id/resolve', route(async (req, res) => {
-    const ref = db.doc(`reports/${id(req.params.id)}`); const note = text(req.body.note, 'Resolution note', 1500);
-    await commit(req.actor, false, 'report.resolve', ref.id, async tx => {
+    const ref = db.doc(`reports/${id(req.params.id)}`);
+    const nextStatus = req.body.status === 'dismissed' ? 'dismissed' : 'resolved';
+    const note = text(req.body.note || (nextStatus === 'dismissed' ? 'Dismissed by moderator.' : ''), 'Resolution note', 1500);
+    await commit(req.actor, false, nextStatus === 'dismissed' ? 'report.dismiss' : 'report.resolve', ref.id, async tx => {
       const report = await tx.get(ref); requireValue(report.exists, 'Report not found.', 404);
-      tx.update(ref, { status: 'resolved', resolution: note, resolvedBy: req.actor.uid, resolvedAt: new Date().toISOString() });
+      tx.update(ref, { status: nextStatus, resolution: note, resolvedBy: req.actor.uid, resolvedAt: new Date().toISOString() });
     });
-    res.json({ ok: true });
+    res.json({ ok: true, status: nextStatus });
   }));
   app.post('/media/pdf', route(async (req, res) => { assertRole(req.actor, true); res.status(201).json(await storage.uploadPdf(req.body.base64)); }));
   app.use((req, res) => res.status(404).json({ error: 'This operation does not exist.' }));

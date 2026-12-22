@@ -149,4 +149,49 @@ describe('Admin API authorization and transactions', { skip: !process.env.FIREST
     await handleReplyCreated(db, { params: { postId: 'post', commentId: 'self' }, data: { data: () => ({ authorUid: 'student', authorEmail: 'student@example.com' }) } });
     assert.equal((await db.collection('users/student/notifications').get()).size, 0);
   });
+
+  test('moderation queue supports hide, dismiss, and atomic report resolution; overview summarizes courses and owner conversions', async () => {
+    await db.doc('courses/c1').set({
+      title: 'Options', status: 'published',
+      modules: [{ id: 'f1', title: 'Free', isFree: true }, { id: 'p1', title: 'Paid', isFree: false }],
+    });
+    await db.doc('store_transactions/tx1').set({
+      uid: 'student', courseId: 'c1', source: 'PLAY_STORE', type: 'INITIAL_PURCHASE',
+      status: 'completed', pricePaise: 199900, currency: 'INR', updatedAt: '2026-12-01T00:00:00.000Z',
+    });
+    await db.doc('reports/rep-hide').set({ postId: 'post', targetId: 'post', type: 'post', status: 'open', createdAt: '2026-12-01T00:00:00.000Z' });
+    await db.doc('reports/rep-dismiss').set({ postId: 'post', targetId: 'post', type: 'post', status: 'open', createdAt: '2026-12-01T00:00:00.000Z' });
+
+    await request(app).post('/content/hide').send({ postId: 'post', reason: 'Hide' }).expect(401);
+    await as('post', '/content/hide', 'mod').send({ postId: 'post', reportId: 'rep-hide', reason: 'Temporarily hidden for review' }).expect(200);
+    assert.equal((await db.doc('forum_posts/post').get()).data().hidden, true);
+    assert.equal((await db.doc('reports/rep-hide').get()).data().status, 'resolved');
+
+    const dismissed = await as('post', '/reports/rep-dismiss/resolve', 'mod').send({ status: 'dismissed', note: 'No violation.' }).expect(200);
+    assert.equal(dismissed.body.status, 'dismissed');
+    assert.equal((await db.doc('reports/rep-dismiss').get()).data().status, 'dismissed');
+
+    const modOverview = await as('get', '/overview', 'mod').expect(200);
+    assert.equal(modOverview.body.publishedCourses, 1);
+    assert.equal(modOverview.body.freeChapters, 1);
+    assert.equal(modOverview.body.paidChapters, 1);
+    assert.deepEqual(modOverview.body.recentConversions, []);
+
+    const ownerOverview = await as('get', '/overview', 'owner').expect(200);
+    assert.equal(ownerOverview.body.recentConversions.length, 1);
+    assert.equal(ownerOverview.body.recentConversions[0].pricePaise, 199900);
+
+    await as('post', '/tester-grants', 'owner').send({ email: 'tester@example.test', accessDays: 14 }).expect(201).catch(() => {});
+    // When chapterCourseId is unset in default createApi fixture, tester-grants returns 400; test grant audit on chapter-configured instance.
+    const grantApp = createApi({
+      db,
+      auth: { verifyIdToken: async uid => ({ uid, email: `${uid}@example.com`, email_verified: true, firebase: { sign_in_provider: 'google.com' } }) },
+      chapterCourseId: 'c1',
+    });
+    await request(grantApp).post('/tester-grants').set('Authorization', 'Bearer owner').send({ email: 'tester@example.test', accessDays: 14 }).expect(201);
+    const grantsRes = await request(grantApp).get('/tester-grants?includeAudit=1').set('Authorization', 'Bearer owner').expect(200);
+    assert.equal(grantsRes.body.items[0].grantedByEmail, 'owner@example.com');
+    assert.ok(grantsRes.body.audit.some(a => a.action === 'tester.invite'));
+    await request(grantApp).get('/tester-grants?includeAudit=1').set('Authorization', 'Bearer mod').expect(403);
+  });
 });

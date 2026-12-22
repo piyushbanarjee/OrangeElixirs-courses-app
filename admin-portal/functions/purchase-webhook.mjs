@@ -97,7 +97,14 @@ export function createPurchaseWebhook({ db, secret, courseId, products, environm
           for (const item of moved) {
             tx.update(item.ref, { status: 'transferred' });
             tx.set(db.doc('users/' + targetUid + '/purchases/' + item.id), item.data);
-            tx.set(db.doc('store_transactions/' + item.id), { uid: targetUid, status: 'completed' }, { merge: true });
+            tx.set(db.doc('store_transactions/' + item.id), {
+              uid: targetUid,
+              courseId,
+              status: 'completed',
+              type: 'TRANSFER',
+              environment: event.environment,
+              updatedAt: new Date(now()).toISOString(),
+            }, { merge: true });
             merged.push({ id: item.id, ...item.data });
           }
           for (const [sourceUid, remainingSource] of sourceSnapshots.entries()) {
@@ -162,7 +169,17 @@ export function createPurchaseWebhook({ db, secret, courseId, products, environm
             if (doc.id === purchaseId) return { id: doc.id, ...data, status: 'expired' };
             return { id: doc.id, ...data };
           });
-          if (previous.exists) tx.set(receipt, { uid, status: 'expired' }, { merge: true });
+          if (previous.exists) {
+            tx.set(receipt, {
+              uid,
+              courseId,
+              source: store,
+              type,
+              environment: event.environment,
+              status: 'expired',
+              updatedAt: new Date(now()).toISOString(),
+            }, { merge: true });
+          }
           if (previous.data()?.status === 'completed') tx.set(history, { status: 'expired' }, { merge: true });
           const recomputed = recomputeEnrollment(updatedRemaining, courseId, courseSnapshot.data().title, now());
           if (recomputed && recomputed.status === 'active') tx.set(access, recomputed);
@@ -178,7 +195,15 @@ export function createPurchaseWebhook({ db, secret, courseId, products, environm
           }
           const allPurchases = await tx.get(db.collection('users/' + uid + '/purchases').where('courseId', '==', courseId));
           const wasCompleted = previous.data()?.status === 'completed';
-          tx.set(receipt, { uid, status: 'refunded' }, { merge: true });
+          tx.set(receipt, {
+            uid,
+            courseId,
+            source: store,
+            type,
+            environment: event.environment,
+            status: 'refunded',
+            updatedAt: new Date(now()).toISOString(),
+          }, { merge: true });
           if (wasCompleted) tx.update(history, { status: 'refunded' });
           const remaining = allPurchases.docs
             .filter(doc => doc.id !== purchaseId)
@@ -202,7 +227,17 @@ export function createPurchaseWebhook({ db, secret, courseId, products, environm
               ? Math.round(event.price_in_purchased_currency * 100) : null,
             currency: event.currency || null,
           };
-          tx.set(receipt, { uid, status: 'completed' }, { merge: true });
+          tx.set(receipt, {
+            uid,
+            courseId,
+            source: store,
+            type,
+            environment: event.environment,
+            pricePaise: record.pricePaise,
+            currency: record.currency,
+            status: 'completed',
+            updatedAt: new Date(now()).toISOString(),
+          }, { merge: true });
           tx.set(history, record, { merge: true });
           tx.set(access, { ...record, purchaseId, status: expiry > now() ? 'active' : 'expired', billingIssue: false }, { merge: true });
           return;
@@ -225,11 +260,22 @@ export function createPurchaseWebhook({ db, secret, courseId, products, environm
             ? Math.round(event.price_in_purchased_currency * 100) : null,
           currency: event.currency || null,
         };
+        const txSummary = {
+          uid,
+          courseId,
+          source: store,
+          type,
+          environment: event.environment,
+          pricePaise: record.pricePaise,
+          currency: record.currency,
+          status: 'completed',
+          updatedAt: new Date(now()).toISOString(),
+        };
         if (!previous.exists) {
-          tx.create(receipt, { uid, status: 'completed' });
+          tx.create(receipt, { ...txSummary, createdAt: txSummary.updatedAt });
           tx.create(history, record);
         } else {
-          tx.set(receipt, { uid, status: 'completed' }, { merge: true });
+          tx.set(receipt, txSummary, { merge: true });
           tx.set(history, record, { merge: true });
         }
         if (existing?.status !== 'active' || (Date.parse(existing.expiresAt) || 0) < expiry) {

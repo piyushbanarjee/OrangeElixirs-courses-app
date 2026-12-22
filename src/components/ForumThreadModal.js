@@ -1,5 +1,5 @@
-import React, { useRef } from 'react';
-import { ActivityIndicator, FlatList, Image, Modal, StyleSheet, Text, TextInput, TouchableOpacity, View } from 'react-native';
+import React, { useEffect, useRef } from 'react';
+import { ActivityIndicator, BackHandler, FlatList, Image, Modal, StyleSheet, Text, TextInput, TouchableOpacity, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { formatUserDisplay } from '../domain/userDisplay';
 import { colors } from '../theme/colors';
@@ -32,6 +32,15 @@ export default function ForumThreadModal({
 }) {
   const insets = useSafeAreaInsets();
   const commentInputRef = useRef(null);
+
+  useEffect(() => {
+    if (!visible) return undefined;
+    const sub = BackHandler.addEventListener('hardwareBackPress', () => {
+      onClose?.();
+      return true;
+    });
+    return () => sub.remove();
+  }, [visible, onClose]);
 
   const handleReplyPress = comment => {
     onStartReply(comment);

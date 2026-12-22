@@ -14,7 +14,7 @@ export default function LegalScreen() {
     <View style={studioStyles.card}>
       <Text accessibilityRole="header" style={studioStyles.label}>Privacy policy</Text>
       <Text style={studioStyles.body}>
-        We store your Google or Apple account identifier, name, email address, course enrollments, purchase records, and forum contributions to operate the service. Member email addresses are kept private and are not shown to other learners. You can request permanent account deletion at any time from Settings.
+        We store your Google or Apple account identifier, display name, email address (when provided), course enrollments, purchase records, and forum contributions to operate the service. Member email addresses are kept private and are not shown to other learners. You can request permanent account deletion at any time from Settings → Account options (recommended if you signed in with Apple so your Apple authorization token is also revoked) or via the web deletion page; deletion completes after 30 days unless you sign back in before then.
       </Text>
     </View>
     <View style={studioStyles.card}>

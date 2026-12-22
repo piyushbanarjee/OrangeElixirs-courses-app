@@ -2,6 +2,17 @@ import { auth } from '../config/firebase';
 
 let unlockedUid = null;
 let pinChangeUid = null;
+let pendingNavigation = null;
+
+export function setPendingNavigation(target) {
+  pendingNavigation = target || null;
+}
+
+export function consumePendingNavigation() {
+  const next = pendingNavigation;
+  pendingNavigation = null;
+  return next;
+}
 
 export function unlockSession(uid) {
   if (!uid || auth.currentUser?.uid !== uid) throw new Error('Please sign in again.');

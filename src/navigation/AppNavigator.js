@@ -1,11 +1,14 @@
 import React from "react";
-import { DefaultTheme, NavigationContainer} from "@react-navigation/native"
+import { Linking } from 'react-native';
+import { DefaultTheme, NavigationContainer, createNavigationContainerRef } from "@react-navigation/native"
 import { createBottomTabNavigator } from '@react-navigation/bottom-tabs'
 import { createNativeStackNavigator } from '@react-navigation/native-stack';
 import {Ionicons} from '@expo/vector-icons'
 import { onAuthStateChanged } from 'firebase/auth';
 import { collection, limit, onSnapshot, orderBy, query } from 'firebase/firestore';
 import { auth, db } from '../config/firebase';
+import { parseAppDeepLink } from '../domain/deepLinks.mjs';
+import { isSessionUnlocked, setPendingNavigation } from '../security/session';
 
 
 import SplashScreen from '../screens/SplashScreen';
@@ -90,9 +93,26 @@ const ProtectedNotifications = protectScreen(NotificationsScreen);
 const ProtectedDetails = protectScreen(CourseDetailsScreen);
 const ProtectedPurchases = protectScreen(PurchaseHistoryScreen);
 
+const navigationRef = createNavigationContainerRef();
+
 export default function AppNavigator(){
+    React.useEffect(() => {
+        const handleIncoming = url => {
+            const target = parseAppDeepLink(url);
+            if (!target) return;
+            if (isSessionUnlocked() && navigationRef.isReady()) {
+                navigationRef.navigate(target.name, target.params);
+            } else {
+                setPendingNavigation(target);
+            }
+        };
+        Linking.getInitialURL().then(url => { if (url) handleIncoming(url); }).catch(() => {});
+        const sub = Linking.addEventListener('url', ({ url }) => handleIncoming(url));
+        return () => sub.remove();
+    }, []);
+
     return(
-        <NavigationContainer theme={navigationTheme}>
+        <NavigationContainer ref={navigationRef} theme={navigationTheme}>
             <Stack.Navigator screenOptions={{headerShown:false}}>
                 <Stack.Screen name= "Splash" component={SplashScreen}/>
                 <Stack.Screen name= "SignUp" component={SignUpScreen}/>
@@ -100,7 +120,11 @@ export default function AppNavigator(){
                 <Stack.Screen name="ReviewerSignIn" component={ReviewerSignInScreen}
                     options={{ headerShown: true, title: 'Sign-in help' }}/>
                 <Stack.Screen name="ForumComposer" component={ProtectedComposer}
-                    options={{ headerShown: true, title: 'New forum post' }}/>
+                    options={({ route }) => ({
+                        headerShown: true,
+                        presentation: 'modal',
+                        title: route.params?.post ? 'Edit post' : 'New forum post',
+                    })}/>
                 <Stack.Screen name= "Main" component={ProtectedMain}/>
                 <Stack.Screen name="PinSetup" component={PinSetupScreen} />
                 <Stack.Screen name="PinLogin" component={PinLoginScreen} options={{ gestureEnabled: false }} />
@@ -115,7 +139,8 @@ export default function AppNavigator(){
                     name="PdfViewer" 
                     component={ProtectedPdf}
                     options={({ route }) => ({ 
-                        headerShown: true, 
+                        headerShown: true,
+                        gestureEnabled: false,
                         title: route.params?.title || 'Notes',
                         headerTintColor: colors.primary,
                         headerTitleStyle: { fontWeight: 'bold' }

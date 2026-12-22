@@ -3,12 +3,10 @@ import {
   ActivityIndicator,
   Alert,
   FlatList,
-  Image,
   Keyboard,
   Platform,
   StyleSheet,
   Text,
-  TextInput,
   TouchableOpacity,
   View,
 } from 'react-native';
@@ -31,6 +29,9 @@ import { auth, db } from '../config/firebase';
 import { isBanned } from '../domain/forumModeration';
 import { formatUserDisplay, userTagForUid } from '../domain/userDisplay';
 import { studentApi, studentApiRequest } from '../services/studentApi';
+import ForumFilterBar from '../components/forum/ForumFilterBar';
+import ForumPostCard from '../components/forum/ForumPostCard';
+import ForumEmptyState from '../components/forum/ForumEmptyState';
 import ForumThreadModal from '../components/ForumThreadModal';
 import ReportModal from '../components/ReportModal';
 import { colors } from '../theme/colors';
@@ -132,7 +133,7 @@ export default function ForumScreen({ route, navigation }) {
     if (found) {
       setSelectedPost(found);
       setCommentModalVisible(true);
-      navigation.setParams({ postId: null });
+      navigation.setParams({ postId: null, commentId: null });
       return;
     }
     if (!currentUser) return;
@@ -141,7 +142,7 @@ export default function ForumScreen({ route, navigation }) {
         setSelectedPost({ id: snap.id, ...snap.data() });
         setCommentModalVisible(true);
       }
-      navigation.setParams({ postId: null });
+      navigation.setParams({ postId: null, commentId: null });
     }).catch(() => {});
   }, [route?.params?.postId, allPosts, currentUser, navigation]);
 
@@ -150,12 +151,12 @@ export default function ForumScreen({ route, navigation }) {
   const [blocked, setBlocked] = useState(new Set());
   useEffect(() => {
     setBlocked(new Set());
-    if (!currentUser?.uid) return;
+    if (!currentUser?.uid) return undefined;
     return onSnapshot(collection(db, 'users', currentUser.uid, 'blocked_users'), snapshot =>
       setBlocked(new Set(snapshot.docs.map(entry => entry.id))));
   }, [currentUser?.uid]);
 
-  const blockAuthor = item => {
+  const blockAuthor = useCallback(item => {
     if (!currentUser || !item.authorUid || item.authorUid === currentUser.uid || item.official) return;
     Alert.alert('Block this user?', 'Their posts and replies will be hidden from your forum.', [
       { text: 'Cancel', style: 'cancel' },
@@ -171,13 +172,13 @@ export default function ForumScreen({ route, navigation }) {
         }
       } },
     ]);
-  };
+  }, [currentUser]);
 
   useEffect(() => {
     const q = search.trim();
     if (q.length < 3 || !currentUser) {
       setSearchResults(null);
-      return;
+      return undefined;
     }
     let active = true;
     const timer = setTimeout(() => {
@@ -190,18 +191,19 @@ export default function ForumScreen({ route, navigation }) {
 
   const q = search.trim().toLowerCase();
   const basePosts = searchResults !== null ? searchResults : allPosts;
-  const filteredPosts = basePosts.filter(post =>
+  const filteredPosts = React.useMemo(() => basePosts.filter(post =>
     post.deleted !== true &&
+    post.hidden !== true &&
     !blocked.has(post.authorUid) &&
     ((post.title || '').toLowerCase().includes(q) || (post.username || '').toLowerCase().includes(q))
-  );
+  ), [basePosts, blocked, q]);
 
   useEffect(() => {
-    if (!currentUser?.uid || !filteredPosts.length) return;
+    if (!currentUser?.uid || !filteredPosts.length) return undefined;
     const pending = filteredPosts
       .map(p => p.id)
       .filter(id => !checkedPostLikesRef.current.has(id));
-    if (!pending.length) return;
+    if (!pending.length) return undefined;
     pending.forEach(id => checkedPostLikesRef.current.add(id));
     let active = true;
     Promise.all(pending.map(async id => {
@@ -222,7 +224,7 @@ export default function ForumScreen({ route, navigation }) {
   }, [currentUser?.uid, filteredPosts]);
 
   useEffect(() => {
-    if (!currentUser?.uid) return;
+    if (!currentUser?.uid) return undefined;
     return onSnapshot(doc(db, 'users', currentUser.uid),
       docSnap => {
         if (!docSnap.exists()) { setIsBlocked(false); return; }
@@ -240,7 +242,7 @@ export default function ForumScreen({ route, navigation }) {
   }, [commentModalVisible, reportModalVisible, navigation]);
 
   useEffect(() => {
-    if (!currentUser) { setLoading(false); setRefreshing(false); return; }
+    if (!currentUser) { setLoading(false); setRefreshing(false); return undefined; }
     hasPagedPostsRef.current = false;
     const postsQuery = query(collection(db, 'forum_posts'), orderBy('createdAt', 'desc'), limit(POST_PAGE_SIZE + 1));
     return onSnapshot(postsQuery,
@@ -298,7 +300,7 @@ export default function ForumScreen({ route, navigation }) {
       setLastCommentDoc(null);
       setHasMoreComments(false);
       hasPagedCommentsRef.current = false;
-      return;
+      return undefined;
     }
     setLoadingComments(true);
     hasPagedCommentsRef.current = false;
@@ -359,14 +361,12 @@ export default function ForumScreen({ route, navigation }) {
     return [...merged.values()];
   }, [comments, extraComments]);
 
-  const formatAuthor = formatUserDisplay;
-
   useEffect(() => {
-    if (!currentUser?.uid || !selectedPost?.id || !allComments.length) return;
+    if (!currentUser?.uid || !selectedPost?.id || !allComments.length) return undefined;
     const pending = allComments
       .map(c => c.id)
       .filter(id => !checkedCommentLikesRef.current.has(`${selectedPost.id}:${id}`));
-    if (!pending.length) return;
+    if (!pending.length) return undefined;
     pending.forEach(id => checkedCommentLikesRef.current.add(`${selectedPost.id}:${id}`));
     let active = true;
     Promise.all(pending.map(async id => {
@@ -405,7 +405,7 @@ export default function ForumScreen({ route, navigation }) {
     return flattened;
   };
 
-  const handleDeleteClick = item => {
+  const handleDeleteClick = useCallback(item => {
     Alert.alert('Delete Post', 'Are you sure you want to remove this discussion?', [
       { text: 'Cancel', style: 'cancel' },
       { text: 'Delete', style: 'destructive', onPress: async () => {
@@ -416,14 +416,14 @@ export default function ForumScreen({ route, navigation }) {
         }
       } },
     ]);
-  };
+  }, []);
 
-  const handleReport = (type, item) => {
+  const handleReport = useCallback((type, item) => {
     setReportingType(type);
     setReportingItem(item);
     setReportReason('');
     setReportModalVisible(true);
-  };
+  }, []);
 
   const submitReport = async () => {
     const trimmedReason = reportReason.trim();
@@ -462,7 +462,7 @@ export default function ForumScreen({ route, navigation }) {
     ]);
   };
 
-  const handleLikePost = async post => {
+  const handleLikePost = useCallback(async post => {
     if (!currentUser) { Alert.alert('Authentication Required', 'Please log in to like posts.'); return; }
     try {
       const result = await studentApi(`/forum/posts/${encodeURIComponent(post.id)}/like`, {});
@@ -474,7 +474,7 @@ export default function ForumScreen({ route, navigation }) {
     } catch (err) {
       Alert.alert('Action Failed', err.message);
     }
-  };
+  }, [currentUser]);
 
   const handleLikeComment = async comment => {
     if (!currentUser || !activePost) { Alert.alert('Authentication Required', 'Please log in to like replies.'); return; }
@@ -535,97 +535,55 @@ export default function ForumScreen({ route, navigation }) {
     }
   };
 
-  const renderPost = ({ item }) => {
+  const openThread = useCallback(item => {
+    setSelectedPost(item);
+    setCommentModalVisible(true);
+  }, []);
+
+  const openPostOptions = useCallback(item => {
     const emailLower = currentUser?.email?.toLowerCase();
     const isOwner = !item.official && (
       item.authorUid === currentUser?.uid ||
       (!item.authorUid && emailLower && item.authorEmail?.toLowerCase() === emailLower)
     );
+    const actions = [];
+    if (item.authorUid && item.authorUid !== currentUser?.uid && !item.official) {
+      actions.push({ text: 'Block user', onPress: () => blockAuthor(item) });
+    }
+    actions.push({ text: 'Report', onPress: () => handleReport('post', item) });
+    if (isOwner) {
+      actions.push({ text: 'Edit', onPress: () => navigation.navigate('ForumComposer', { post: item }) });
+      actions.push({ text: 'Delete', style: 'destructive', onPress: () => handleDeleteClick(item) });
+    }
+    actions.push({ text: 'Cancel', style: 'cancel' });
+    Alert.alert('Post Options', undefined, actions);
+  }, [currentUser, blockAuthor, handleReport, handleDeleteClick, navigation]);
+
+  const emailLower = currentUser?.email?.toLowerCase();
+  const renderPost = useCallback(({ item }) => {
     const likedBy = Array.isArray(item.likedBy) ? item.likedBy : [];
     const hasLiked = likedPostIds.has(item.id) || Boolean(emailLower && likedBy.includes(emailLower));
-
-    const openThread = () => { setSelectedPost(item); setCommentModalVisible(true); };
-    const postOptions = () => {
-      const actions = [];
-      if (item.authorUid && item.authorUid !== currentUser?.uid && !item.official) {
-        actions.push({ text: 'Block user', onPress: () => blockAuthor(item) });
-      }
-      actions.push({ text: 'Report', onPress: () => handleReport('post', item) });
-      if (isOwner) {
-        actions.push({ text: 'Edit', onPress: () => navigation.navigate('ForumComposer', { post: item }) });
-        actions.push({ text: 'Delete', style: 'destructive', onPress: () => handleDeleteClick(item) });
-      }
-      actions.push({ text: 'Cancel', style: 'cancel' });
-      Alert.alert('Post Options', undefined, actions);
-    };
-
     return (
-      <View style={styles.card}>
-        <View style={styles.cardContent}>
-          <View style={styles.cardHeader}>
-            <View style={styles.userInfo}>
-              {item.photoURL ? (
-                <Image source={{ uri: item.photoURL }} style={styles.avatarImage}/>
-              ) : (
-                <View style={styles.avatar}>
-                  <Text style={styles.avatarText}>{item.username ? item.username[0]?.toUpperCase() : 'S'}</Text>
-                </View>
-              )}
-              <View>
-                <View style={styles.usernameRow}>
-                  <Text style={styles.username}>{formatAuthor(item)}</Text>
-                  {item.official === true && <Text accessibilityLabel="Official Orange Elixirs" style={{ color: '#1685D1' }}>✓</Text>}
-                </View>
-                <Text style={styles.time}>{formatRelativeTime(item.createdAt, item.time)}</Text>
-              </View>
-            </View>
-            <TouchableOpacity style={styles.optionsButton} accessibilityRole="button" accessibilityLabel="Post options"
-              onPress={event => { event?.stopPropagation?.(); postOptions(); }}>
-              <Ionicons name="ellipsis-horizontal" size={21} color={colors.textMuted}/>
-            </TouchableOpacity>
-          </View>
-          <TouchableOpacity activeOpacity={0.7} accessibilityRole="button" onPress={openThread}>
-            <Text accessibilityRole="header" style={styles.postTitle}>{item.title}</Text>
-            <Text numberOfLines={2} style={styles.postPreview}>{item.preview}</Text>
-          </TouchableOpacity>
-          <View style={styles.postFooter}>
-            <TouchableOpacity style={styles.actionButton} onPress={openThread} accessibilityRole="button" accessibilityLabel={`Open replies (${item.comments || 0})`}>
-              <Ionicons name="chatbubble-outline" size={16} color={colors.textMuted}/>
-              <Text style={styles.footerItem}>{item.comments || 0}</Text>
-            </TouchableOpacity>
-            <TouchableOpacity
-              style={[styles.actionButton, hasLiked && { backgroundColor: '#FFE6E6' }]}
-              onPress={() => handleLikePost(item)}
-              accessibilityRole="button"
-              accessibilityLabel={`Like post (${item.likes || 0})`}
-              accessibilityState={{ selected: Boolean(hasLiked) }}
-            >
-              <Ionicons name={hasLiked ? 'heart' : 'heart-outline'} size={16} color={hasLiked ? colors.coral : colors.textMuted}/>
-              <Text style={[styles.footerItem, hasLiked && { color: colors.coral, fontWeight: 'bold' }]}>{item.likes || 0}</Text>
-            </TouchableOpacity>
-          </View>
-        </View>
-      </View>
+      <ForumPostCard
+        item={item}
+        authorLabel={formatUserDisplay(item)}
+        timeLabel={formatRelativeTime(item.createdAt, item.time)}
+        hasLiked={hasLiked}
+        onOpenThread={openThread}
+        onOpenOptions={openPostOptions}
+        onLikePost={handleLikePost}
+      />
     );
-  };
+  }, [likedPostIds, emailLower, openThread, openPostOptions, handleLikePost]);
+
+  const keyExtractor = useCallback(item => item.id, []);
 
   return (
     <SafeAreaView style={styles.container} edges={['top', 'left', 'right']}>
       <View style={styles.header}>
         <Text accessibilityRole="header" style={studioStyles.heading}>Community forum</Text>
       </View>
-      <View style={styles.searchContainer}>
-        <Ionicons name="search" size={18} color={colors.textMuted}/>
-        <TextInput
-          style={styles.searchInput}
-          accessibilityLabel="Search discussions or members"
-          returnKeyType="search"
-          placeholder="Search discussions or members"
-          placeholderTextColor={colors.textMuted}
-          value={search}
-          onChangeText={setSearch}
-        />
-      </View>
+      <ForumFilterBar search={search} onChangeSearch={setSearch}/>
 
       {loading ? (
         <View style={styles.loadingContainer}>
@@ -635,13 +593,17 @@ export default function ForumScreen({ route, navigation }) {
       ) : (
         <FlatList
           data={filteredPosts}
-          keyExtractor={item => item.id}
+          keyExtractor={keyExtractor}
           renderItem={renderPost}
           contentContainerStyle={styles.list}
           showsVerticalScrollIndicator={false}
+          removeClippedSubviews={Platform.OS === 'android'}
+          initialNumToRender={10}
+          maxToRenderPerBatch={10}
+          windowSize={7}
           onRefresh={handleRefresh}
           refreshing={refreshing}
-          ListEmptyComponent={<Text style={styles.noPostsText}>No discussions yet. Start the conversation!</Text>}
+          ListEmptyComponent={ForumEmptyState}
           ListFooterComponent={
             searchResults === null && hasMorePosts ? (
               <TouchableOpacity accessibilityRole="button" style={styles.loadMoreBtn}
@@ -684,7 +646,7 @@ export default function ForumScreen({ route, navigation }) {
           id: comment.id,
           username: comment.official ? 'Orange Elixirs' : (comment.username || 'Student'),
           tag: comment.official ? null : (comment.authorTag || (comment.authorUid ? userTagForUid(comment.authorUid) : null)),
-          label: formatAuthor(comment),
+          label: formatUserDisplay(comment),
         })}
         onAddComment={handleAddComment}
         onLikeComment={handleLikeComment}
@@ -693,7 +655,7 @@ export default function ForumScreen({ route, navigation }) {
         onReportReply={item => handleReport('reply', item)}
         currentUser={currentUser}
         likedCommentIds={likedCommentIds}
-        formatAuthor={formatAuthor}
+        formatAuthor={formatUserDisplay}
         keyboardHeight={keyboardHeight}
         formatRelativeTime={formatRelativeTime}
         onClose={() => { setCommentModalVisible(false); setSelectedPost(null); setReplyingTo(null); }}
@@ -716,30 +678,11 @@ export default function ForumScreen({ route, navigation }) {
 const styles = StyleSheet.create({
   container: { flex: 1, backgroundColor: colors.bgPrimary },
   header: { paddingHorizontal: 20, paddingVertical: 16 },
-  searchContainer: { flexDirection: 'row', alignItems: 'center', backgroundColor: colors.bgCard, marginHorizontal: 20, marginBottom: 16, borderRadius: 14, height: 46, paddingHorizontal: 14, borderWidth: 1, borderColor: colors.borderSubtle },
-  searchInput: { flex: 1, minHeight: 44, paddingVertical: 10, fontSize: 16, color: colors.textDark },
   list: { paddingHorizontal: 20, paddingBottom: 100 },
-  card: { backgroundColor: colors.bgCard, borderRadius: 18, marginBottom: 16, overflow: 'hidden', borderWidth: 1, borderColor: colors.borderSubtle, shadowColor: colors.shadowColor, shadowOpacity: colors.shadowOpacity, shadowRadius: colors.shadowRadius, shadowOffset: colors.shadowOffset, elevation: colors.elevation },
-  cardContent: { flex: 1, padding: 16 },
-  cardHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 },
-  userInfo: { flexDirection: 'row', alignItems: 'center', gap: 10 },
-  avatar: { width: 36, height: 36, borderRadius: 18, backgroundColor: colors.peach, alignItems: 'center', justifyContent: 'center' },
-  avatarImage: { width: 36, height: 36, borderRadius: 18 },
-  avatarText: { color: colors.primary, fontWeight: 'bold', fontSize: 14 },
-  username: { fontSize: 14, fontWeight: '700', color: colors.textPrimary },
-  usernameRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
-  time: { fontSize: 11, color: colors.textMuted },
-  optionsButton: { minWidth: 44, minHeight: 44, alignItems: 'center', justifyContent: 'center' },
-  postTitle: { fontSize: 16, fontWeight: 'bold', color: colors.textDark, marginBottom: 6 },
-  postPreview: { fontSize: 14, color: colors.textSecondary, lineHeight: 20, marginBottom: 12 },
-  postFooter: { flexDirection: 'row', flexWrap: 'wrap', gap: 10, alignItems: 'center', borderTopWidth: 1, borderTopColor: colors.borderSubtle, paddingTop: 10, marginTop: 4 },
-  actionButton: { minHeight: 44, paddingVertical: 6, paddingHorizontal: 12, borderRadius: 8, backgroundColor: colors.bgTinted, flexDirection: 'row', alignItems: 'center', gap: 6 },
-  footerItem: { fontSize: 13, color: colors.textMuted },
   fab: { position: 'absolute', bottom: 16, right: 24, minHeight: 48, paddingHorizontal: 18, paddingVertical: 12, borderRadius: 12, backgroundColor: colors.brandPrimary, flexDirection: 'row', gap: 6, alignItems: 'center', justifyContent: 'center', shadowColor: colors.shadowColor, shadowOffset: { width: 0, height: 4 }, shadowOpacity: 0.12, shadowRadius: 8, elevation: 6 },
   fabLabel: { color: colors.bgCard, fontWeight: '700', fontSize: 15 },
   loadingContainer: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: 12 },
   loadingText: { color: colors.textMuted, fontSize: 14 },
-  noPostsText: { color: colors.textMuted, textAlign: 'center', marginTop: 40, fontSize: 16 },
   loadMoreBtn: { alignSelf: 'center', minHeight: 44, paddingHorizontal: 16, justifyContent: 'center', marginTop: 4 },
   loadMoreText: { color: colors.primary, fontWeight: '600', fontSize: 14 },
 });

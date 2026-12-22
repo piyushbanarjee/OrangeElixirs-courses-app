@@ -38,8 +38,10 @@ export default function ReviewerSignInScreen({ navigation }) {
     <View style={studioStyles.card}>
       <Text accessibilityRole="header" style={studioStyles.label}>Store reviewer sign-in</Text>
       <TextInput accessibilityLabel="Reviewer email" placeholder="Reviewer email" autoCapitalize="none"
-        keyboardType="email-address" autoComplete="email" style={studioStyles.field} value={reviewEmail} onChangeText={setReviewEmail}/>
+        keyboardType="email-address" autoComplete="email" textContentType="username"
+        style={studioStyles.field} value={reviewEmail} onChangeText={setReviewEmail}/>
       <TextInput accessibilityLabel="Reviewer password" placeholder="Reviewer password" secureTextEntry
+        autoComplete="password" textContentType="password"
         style={studioStyles.field} value={reviewPassword} onChangeText={setReviewPassword}/>
       <StudioButton title={loading ? 'Signing in…' : 'Sign in as reviewer'}
         disabled={loading || !reviewEmail.trim() || !reviewPassword} onPress={signInReviewer}/>

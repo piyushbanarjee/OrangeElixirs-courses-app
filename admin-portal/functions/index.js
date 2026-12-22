@@ -1,4 +1,5 @@
 import { initializeApp } from 'firebase-admin/app';
+import { getAppCheck } from 'firebase-admin/app-check';
 import { getAuth } from 'firebase-admin/auth';
 import { getFirestore } from 'firebase-admin/firestore';
 import { getStorage } from 'firebase-admin/storage';
@@ -19,6 +20,7 @@ const extraOrigins = defineString('ADMIN_ALLOWED_ORIGINS', { default: '' });
 const applePrivateKey = defineSecret('APPLE_PRIVATE_KEY');
 const courseId = 'orange-elixirs-course';
 const deletionWorkerEnabled = process.env.ENABLE_ACCOUNT_DELETION_WORKER !== 'false';
+const enforceAppCheck = process.env.ENFORCE_APP_CHECK === 'true';
 const webhookEnabled = process.env.ENABLE_REVENUECAT_WEBHOOK === 'true';
 const getAppleTokens = () => createAppleTokenManager({ privateKey: applePrivateKey.value() || '' });
 
@@ -34,6 +36,8 @@ export const studentApi = onRequest({ region: 'asia-south1', maxInstances: 3, ti
     signMedia: createChapterStorage(getStorage().bucket()).signMedia,
     deletionWorkerEnabled,
     appleTokens: getAppleTokens(),
+    appCheck: getAppCheck(),
+    enforceAppCheck,
   })(req, res);
 });
 

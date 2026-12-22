@@ -7,7 +7,7 @@ import {
 } from 'react-native';
 import { auth } from '../config/firebase';
 import { pinStore } from '../security/pin';
-import { canChangePin, finishPinChange, unlockSession } from '../security/session';
+import { canChangePin, consumePendingNavigation, finishPinChange, unlockSession } from '../security/session';
 import { identifyPurchases } from '../services/purchases';
 import { colors } from '../theme/colors';
 
@@ -64,7 +64,17 @@ export default function PinSetupScreen({ navigation }) {
                 finishPinChange();
                 unlockSession(uid);
                 identifyPurchases(uid).catch(() => {});
-                navigation.reset({ index: 0, routes: [{ name: 'Main' }] });
+                const pending = consumePendingNavigation();
+                if (pending?.name === 'Main') {
+                  navigation.reset({ index: 0, routes: [{ name: 'Main', params: pending.params }] });
+                } else if (pending?.name) {
+                  navigation.reset({
+                    index: 1,
+                    routes: [{ name: 'Main' }, { name: pending.name, params: pending.params }],
+                  });
+                } else {
+                  navigation.reset({ index: 0, routes: [{ name: 'Main' }] });
+                }
               } catch (err) {
                 console.error('Error saving PIN:', err);
                 if (active) {

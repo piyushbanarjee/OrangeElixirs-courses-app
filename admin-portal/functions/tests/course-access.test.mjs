@@ -22,6 +22,14 @@ test('catalog allowlist never exposes media URLs or private fields and sorts cha
     ['paid', false, 1, true],
   ]);
   assert.equal(metadata.modules[0].hasVideo, true);
+  assert.match(metadata.modules[0].mediaVersion, /^[a-f0-9]{16}$/);
+  const updatedMetadata = courseMetadata('course', {
+    title: 'Course', pricePaise: 200000, accessDays: 22, updatedAt: '2026-12-01T00:00:00Z',
+    modules: [
+      { id: 'free', title: 'Free', order: 0, isFree: true, pdfUrl: 'https://cdn.example.com/free.pdf' },
+    ],
+  }, null, now);
+  assert.notEqual(updatedMetadata.modules[0].mediaVersion, metadata.modules[0].mediaVersion);
   assert.equal(metadata.enrollmentOpen, true);
   assert.equal(courseMetadata('legacy', { modules: [] }, null, now).enrollmentOpen, false);
 });

@@ -15,10 +15,15 @@ jobs:
         with:
           node-version: '22'
           cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            admin-portal/package-lock.json
+            admin-portal/functions/package-lock.json
       - run: npm ci
       - run: npm --prefix admin-portal ci
       - run: npm --prefix admin-portal/functions ci
       - run: npm test
       - run: npm --prefix admin-portal test
+      - run: npm --prefix admin-portal/functions test
       - run: npm run admin:build
       - run: npm run test:security

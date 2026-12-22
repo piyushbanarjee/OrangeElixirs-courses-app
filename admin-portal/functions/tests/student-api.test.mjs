@@ -499,4 +499,17 @@ describe('Student learning service', { skip: !process.env.FIRESTORE_EMULATOR_HOS
     assert.equal(scrubbedReport.reportedUserUid, undefined);
     assert.equal(scrubbedReport.content, '');
   });
+
+  test('studentApi enforces App Check when enabled and rejects missing or invalid tokens', async () => {
+    const auth = { verifyIdToken: async uid => ({ uid, email_verified: true, firebase: { sign_in_provider: 'google.com' } }) };
+    const appCheck = {
+      verifyToken: async token => {
+        if (token !== 'valid-appcheck-token') throw new Error('Invalid App Check token');
+      },
+    };
+    const checkedApp = createStudentApi({ db, auth, appCheck, enforceAppCheck: true, now: () => clock });
+    await request(checkedApp).get('/catalog').set('Authorization', 'Bearer alice').expect(401);
+    await request(checkedApp).get('/catalog').set('Authorization', 'Bearer alice').set('X-Firebase-AppCheck', 'bad-token').expect(401);
+    await request(checkedApp).get('/catalog').set('Authorization', 'Bearer alice').set('X-Firebase-AppCheck', 'valid-appcheck-token').expect(200);
+  });
 });

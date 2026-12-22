@@ -67,3 +67,18 @@ URL, read the PDF with that URL, and reject direct access to the object.
 To enable checkout later, configure both product IDs, set the RevenueCat
 webhook secret in Secret Manager, and set `ENABLE_REVENUECAT_WEBHOOK=true` in
 the functions project environment before deploying that endpoint.
+
+## Firebase App Check (Play Integrity & App Attest)
+
+`studentApi` supports optional App Check token verification (`ENFORCE_APP_CHECK=true`), and the mobile client reads tokens from `registerAppCheckTokenProvider` in `src/config/firebase.js` (sending `X-Firebase-AppCheck` in `src/services/studentApi.js`).
+
+Before flipping `ENFORCE_APP_CHECK=true` in production:
+1. Register the Android app (`com.orangeelixirs.app`) in Firebase Console → App Check using **Play Integrity** (add both release and debug SHA-256 certificates).
+2. Register the iOS app (`com.orangeelixirs.app`) in Firebase Console → App Check using **App Attest** (with DeviceCheck fallback if supporting older iOS).
+3. Wire a native App Check token provider (such as `@react-native-firebase/app-check` in a custom dev client / EAS build) to `registerAppCheckTokenProvider`, verify tokens succeed against staging, and then enable `ENFORCE_APP_CHECK=true` and Firestore App Check enforcement in Firebase Console.
+
+## Assets Audit Notes
+
+- `assets/Reference Pages/` (~2.67 MB total) is excluded from EAS builds via `.easignore`.
+- `assets/sunset-login-background.png` (~1.32 MB) is actively used in `SignUpScreen.js` and is a good candidate for lossless compression / WebP conversion.
+- `assets/orange-elixirs-logo.jpeg` (~97.7 KB) and `assets/icon.png` (~22.4 KB) have no active code references and can be removed if unneeded.

@@ -24,4 +24,19 @@ const auth = initializeAuth(app, {
 // Initialize Firestore Database
 const db = getFirestore(app);
 
+let appCheckTokenProvider = null;
+
+export function registerAppCheckTokenProvider(provider) {
+  appCheckTokenProvider = typeof provider === 'function' ? provider : null;
+}
+
+export async function getAppCheckToken() {
+  if (!appCheckTokenProvider) return '';
+  try {
+    return (await appCheckTokenProvider()) || '';
+  } catch {
+    return '';
+  }
+}
+
 export { app, auth, db };

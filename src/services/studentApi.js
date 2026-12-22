@@ -1,4 +1,4 @@
-import { auth, app } from '../config/firebase';
+import { auth, app, getAppCheckToken } from '../config/firebase';
 
 export async function studentApiRequest(path, method = 'GET', body) {
   const user = auth.currentUser;
@@ -7,10 +7,14 @@ export async function studentApiRequest(path, method = 'GET', body) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 20000);
   try {
-    const token = await user.getIdToken();
+    const [token, appCheckToken] = await Promise.all([user.getIdToken(), getAppCheckToken()]);
     const response = await fetch(`${base.replace(/\/$/, '')}${path}`, {
       method,
-      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      headers: {
+        Authorization: `Bearer ${token}`,
+        ...(appCheckToken ? { 'X-Firebase-AppCheck': appCheckToken } : {}),
+        'Content-Type': 'application/json',
+      },
       ...(body !== undefined ? { body: JSON.stringify(body) } : {}), signal: controller.signal,
     });
     if (!response.headers.get('content-type')?.includes('application/json')) {

@@ -44,7 +44,7 @@ export default function App() {
   const [restartKey, setRestartKey] = React.useState(0);
   return (
     <SafeAreaProvider>
-      <StatusBar style="dark"/>
+      <StatusBar style="dark" translucent backgroundColor="transparent"/>
       <ErrorBoundary onRestart={() => setRestartKey(k => k + 1)}>
         <AppNavigator key={restartKey}/>
       </ErrorBoundary>

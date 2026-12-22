@@ -10,6 +10,7 @@ import {
   useWindowDimensions,
 } from 'react-native';
 import * as NavigationBar from 'expo-navigation-bar';
+import { StatusBar } from 'expo-status-bar';
 import { GoogleSignin } from '@react-native-google-signin/google-signin';
 import { AntDesign } from '@expo/vector-icons';
 import { signInWithCredential, GoogleAuthProvider, signOut } from 'firebase/auth';
@@ -111,6 +112,7 @@ export default function SignUpScreen({ navigation }) {
   return <StudioScreen
     backgroundImage={require('../../assets/sunset-login-background.png')}
     contentStyle={styles.layout}>
+    <StatusBar style="dark" translucent backgroundColor="transparent"/>
     <View style={[styles.hero, width < 360 && styles.compactHero]}>
       <View style={styles.ring} pointerEvents="none" />
       <Image source={require('../../assets/orange-elixirs-icon.png')} style={styles.mark} accessible={false}/>

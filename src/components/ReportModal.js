@@ -1,5 +1,5 @@
-import React from 'react';
-import { ActivityIndicator, Modal, StyleSheet, Text, TextInput, TouchableOpacity, View } from 'react-native';
+import React, { useEffect } from 'react';
+import { ActivityIndicator, BackHandler, Modal, StyleSheet, Text, TextInput, TouchableOpacity, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { colors } from '../theme/colors';
 
@@ -14,6 +14,14 @@ export default function ReportModal({
   keyboardHeight,
 }) {
   const insets = useSafeAreaInsets();
+  useEffect(() => {
+    if (!visible) return undefined;
+    const sub = BackHandler.addEventListener('hardwareBackPress', () => {
+      if (!submittingReport) onClose?.();
+      return true;
+    });
+    return () => sub.remove();
+  }, [visible, submittingReport, onClose]);
   return (
     <Modal animationType="slide" transparent={true} visible={visible} onRequestClose={onClose}>
       <View style={[styles.overlay, { paddingBottom: keyboardHeight }]}>

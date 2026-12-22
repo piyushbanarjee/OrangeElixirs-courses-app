@@ -1,10 +1,11 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Alert, KeyboardAvoidingView, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Alert, KeyboardAvoidingView, Platform, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { usePreventRemove } from '@react-navigation/native';
 import { auth } from '../config/firebase';
 import { isBanned } from '../domain/forumModeration';
 import { studentApi, studentApiRequest } from '../services/studentApi';
+import { triggerSelectionHaptic, triggerSuccessHaptic } from '../utils/haptics';
 import { StudioScreen, StudioButton, StudioLink, studio, studioStyles } from '../components/StudioScreen';
 import { colors } from '../theme/colors';
 
@@ -48,6 +49,7 @@ export default function ForumComposerScreen({ navigation, route }) {
   async function toggleTerms() {
     if (sending) return;
     const next = !acceptedTerms;
+    triggerSelectionHaptic();
     setAcceptedTerms(next);
     if (next) {
       await studentApi('/account/profile', { acceptTerms: true }).catch(() => {});
@@ -75,6 +77,7 @@ export default function ForumComposerScreen({ navigation, route }) {
       } else {
         await studentApi('/forum/posts', { title: subject, body: content, termsAccepted: true });
       }
+      triggerSuccessHaptic();
       setPublished(true);
     } catch (failure) {
       setError(failure.message || 'Could not publish your post. Your draft is still here.');
@@ -84,7 +87,7 @@ export default function ForumComposerScreen({ navigation, route }) {
     }
   }
 
-  return <KeyboardAvoidingView style={{ flex: 1 }} behavior="padding">
+  return <KeyboardAvoidingView style={{ flex: 1 }} behavior="padding" keyboardVerticalOffset={Platform.OS === 'ios' ? 60 : 0}>
     <StudioScreen header>
       <Text style={studioStyles.body}>
         {editing ? 'Update your discussion title or details.' : 'Give your discussion a clear title and include enough context for others to respond.'}

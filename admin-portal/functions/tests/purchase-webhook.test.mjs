@@ -167,6 +167,16 @@ test('verified pass is idempotent, stacks, gates sandbox by tester allowlist, an
   assert.equal(await sendTest({
     store: 'TEST_STORE',
     product_id: 'test_pass',
+    transaction_id: 'test-prod-rejected',
+    app_user_id: 'student',
+    environment: 'PRODUCTION',
+  }), 204);
+  assert.equal(records.has('users/student/purchases/' + createHash('sha256').update('PRODUCTION:TEST_STORE:test-prod-rejected').digest('hex')), false);
+  assert.equal(records.get('users/student/enrollments/course').status, 'revoked');
+
+  assert.equal(await sendTest({
+    store: 'TEST_STORE',
+    product_id: 'test_pass',
     transaction_id: 'test-2',
     app_user_id: 'reviewer',
     environment: 'SANDBOX',

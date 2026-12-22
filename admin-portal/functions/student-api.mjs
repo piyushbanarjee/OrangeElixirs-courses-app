@@ -1,12 +1,21 @@
 import express from 'express';
 import { randomUUID } from 'node:crypto';
 import { applyTesterGrant, testerEmail, testerGrantRef } from './tester-grants.mjs';
-import { AppError, requireValue, id, text, isBannedText, validateDisplayName } from './domain.mjs';
+import { AppError, requireValue, id, text, isBannedText, validateDisplayName, userTagForUid } from './domain.mjs';
 import { createDeletionRequests } from './account-deletion.mjs';
 import { accessState, courseMetadata, hasChapterAccess, normalizeChapters } from './course-access.mjs';
 
 const RATE_WINDOW_MS = 10 * 60000;
-const RATE_LIMITS = { post: 5, comment: 20, report: 10 };
+const NAME_COOLDOWN_MS = 24 * 60 * 60 * 1000;
+const RATE_LIMITS = { post: 5, comment: 20, report: 10, search: 30 };
+
+const safeName = n => {
+  try {
+    return validateDisplayName(n);
+  } catch {
+    return 'Active Student';
+  }
+};
 
 export function createStudentApi({ db, auth, signMedia, chapterCourseId, deletionWorkerEnabled = true, appleTokens, now = Date.now, logger = console }) {
   const app = express();
@@ -59,7 +68,7 @@ export function createStudentApi({ db, auth, signMedia, chapterCourseId, deletio
         [limitKind]: { windowStart: freshWindow ? time : bucket.windowStart, count: nextCount },
       }, { merge: true });
     }
-    return { profile, commitLimit };
+    return { profile, tag: profile.tag || userTagForUid(uid), commitLimit };
   };
 
   const isAuthor = (data, identity) =>
@@ -113,27 +122,63 @@ export function createStudentApi({ db, auth, signMedia, chapterCourseId, deletio
     throw new AppError(409, 'Update the app before requesting account deletion.');
   }));
   app.post('/account/session', route(async (req, res) => {
-    res.json(await deletion.onSignIn(req.identity));
+    const result = await deletion.onSignIn(req.identity);
+    const userRef = db.doc(`users/${req.uid}`);
+    const time = now();
+    const saved = await db.runTransaction(async tx => {
+      const snap = await tx.get(userRef);
+      const existing = snap.exists ? snap.data() : null;
+      const email = req.identity.email ? req.identity.email.toLowerCase() : null;
+      const tag = existing?.tag || userTagForUid(req.uid);
+      const displayName = existing?.displayName ? safeName(existing.displayName) : safeName(req.identity.name);
+      tx.set(userRef, {
+        uid: req.uid,
+        ...(email ? { email } : {}),
+        displayName,
+        tag,
+        photoURL: req.identity.picture ?? existing?.photoURL ?? null,
+        ...(!snap.exists ? { role: 'user' } : {}),
+        updatedAt: new Date(time).toISOString(),
+      }, { merge: true });
+      return { tag, displayName };
+    });
+    res.json({ ...result, ...saved });
   }));
   const updateProfileName = route(async (req, res) => {
     requireValue(!req.reviewGrant, 'Reviewer accounts cannot change profile name.', 403);
     const displayName = validateDisplayName(req.body.displayName);
-    await auth.updateUser(req.uid, { displayName });
     const userRef = db.doc(`users/${req.uid}`);
     const time = now();
-    await db.runTransaction(async tx => {
+    const checkCooldown = existing => {
+      const last = existing?.nameChangedAt;
+      const lastMs = typeof last === 'number' ? last : (typeof last === 'string' ? Date.parse(last) : NaN);
+      if (Number.isFinite(lastMs) && time - lastMs < NAME_COOLDOWN_MS) {
+        const retryAt = new Date(lastMs + NAME_COOLDOWN_MS).toISOString().replace('T', ' ').slice(0, 16);
+        throw new AppError(429, `You can change your display name once per day. Try again after ${retryAt} UTC.`);
+      }
+    };
+    const initialSnap = await userRef.get();
+    checkCooldown(initialSnap.data());
+    await auth.updateUser(req.uid, { displayName });
+    const tag = await db.runTransaction(async tx => {
       const snap = await tx.get(userRef);
+      const existing = snap.exists ? snap.data() : null;
+      checkCooldown(existing);
       const email = req.identity.email ? req.identity.email.toLowerCase() : null;
+      const userTag = existing?.tag || userTagForUid(req.uid);
       tx.set(userRef, {
         uid: req.uid,
         displayName,
+        tag: userTag,
         ...(email ? { email } : {}),
-        photoURL: req.identity.picture ?? null,
+        photoURL: req.identity.picture ?? existing?.photoURL ?? null,
         ...(!snap.exists ? { role: 'user' } : {}),
+        nameChangedAt: new Date(time).toISOString(),
         updatedAt: new Date(time).toISOString(),
       }, { merge: true });
+      return userTag;
     });
-    res.json({ ok: true, displayName });
+    res.json({ ok: true, displayName, tag });
   });
   app.post('/account/profile', updateProfileName);
   app.put('/account/profile', updateProfileName);
@@ -227,10 +272,36 @@ export function createStudentApi({ db, auth, signMedia, chapterCourseId, deletio
   }));
 
   app.get('/forum/posts', route(async (req, res) => {
-    const q = typeof req.query.q === 'string' ? req.query.q.trim().toLowerCase() : '';
-    const snapshot = await db.collection('forum_posts').orderBy('createdAt', 'desc').limit(q ? 250 : 20).get();
+    const hasQuery = typeof req.query.q === 'string';
+    const q = hasQuery ? req.query.q.trim().toLowerCase() : '';
+    if (hasQuery && q.length < 3) return res.json({ items: [] });
+    if (q) {
+      const time = now();
+      const limitRef = db.doc(`rate_limits/${req.uid}`);
+      await db.runTransaction(async tx => {
+        const limitSnap = await tx.get(limitRef);
+        const current = limitSnap.data() || {};
+        const bucket = current.search || { windowStart: time, count: 0 };
+        const freshWindow = !Number.isFinite(bucket.windowStart) || time - bucket.windowStart >= RATE_WINDOW_MS;
+        const nextCount = freshWindow ? 1 : bucket.count + 1;
+        requireValue(nextCount <= RATE_LIMITS.search, 'Too many searches. Please wait a few minutes.', 429);
+        tx.set(limitRef, {
+          search: { windowStart: freshWindow ? time : bucket.windowStart, count: nextCount },
+        }, { merge: true });
+      });
+    }
+    const snapshot = await db.collection('forum_posts').orderBy('createdAt', 'desc').limit(q ? 100 : 20).get();
     const items = snapshot.docs
-      .map(d => ({ id: d.id, ...d.data() }))
+      .map(d => {
+        const data = d.data();
+        const official = data.official === true;
+        return {
+          id: d.id,
+          ...data,
+          username: official ? 'Orange Elixirs' : safeName(data.username),
+          authorTag: official ? null : (data.authorTag || (data.authorUid ? userTagForUid(data.authorUid) : null)),
+        };
+      })
       .filter(p => p.deleted !== true && (!q || `${p.title || ''} ${p.username || ''}`.toLowerCase().includes(q)))
       .slice(0, 50);
     res.json({ items });
@@ -244,11 +315,12 @@ export function createStudentApi({ db, auth, signMedia, chapterCourseId, deletio
     const ref = db.collection('forum_posts').doc();
     const time = now();
     await db.runTransaction(async tx => {
-      const { profile, commitLimit } = await readForumParticipant(tx, req.uid, time, 'post');
+      const { profile, tag, commitLimit } = await readForumParticipant(tx, req.uid, time, 'post');
       commitLimit();
       tx.create(ref, {
         authorUid: req.uid,
-        username: profile.displayName || req.identity.name || 'Active Student',
+        username: safeName(profile.displayName || req.identity.name),
+        authorTag: tag,
         photoURL: profile.photoURL ?? req.identity.picture ?? null,
         title,
         preview: body,
@@ -328,27 +400,30 @@ export function createStudentApi({ db, auth, signMedia, chapterCourseId, deletio
     const commentRef = db.collection(`forum_posts/${postId}/comments`).doc();
     const time = now();
     await db.runTransaction(async tx => {
-      const { profile, commitLimit } = await readForumParticipant(tx, req.uid, time, 'comment');
+      const { profile, tag, commitLimit } = await readForumParticipant(tx, req.uid, time, 'comment');
       const postRef = db.doc(`forum_posts/${postId}`);
       const parentRef = parentId ? postRef.collection('comments').doc(parentId) : null;
       const [postSnap, parentSnap] = parentRef ? await tx.getAll(postRef, parentRef) : [await tx.get(postRef), null];
       requireValue(postSnap.exists && postSnap.data().deleted !== true, 'Discussion not found.', 404);
       let replyToUsername = null;
+      let replyToTag = null;
       if (parentRef) {
         requireValue(parentSnap.exists, 'Parent reply not found.', 404);
         const parentData = parentSnap.data();
-        replyToUsername = parentData.official ? 'Orange Elixirs' : (parentData.username || 'Active Student');
+        replyToUsername = parentData.official ? 'Orange Elixirs' : safeName(parentData.username);
+        replyToTag = parentData.official ? null : (parentData.authorTag || (parentData.authorUid ? userTagForUid(parentData.authorUid) : null));
       }
       commitLimit();
       tx.create(commentRef, {
         authorUid: req.uid,
-        username: profile.displayName || req.identity.name || 'Active Student',
+        username: safeName(profile.displayName || req.identity.name),
+        authorTag: tag,
         photoURL: profile.photoURL ?? req.identity.picture ?? null,
         text: body,
         likes: 0,
         deleted: false,
         createdAt: new Date(time).toISOString(),
-        ...(parentId ? { parentId, replyToUsername } : {}),
+        ...(parentId ? { parentId, replyToUsername, ...(replyToTag ? { replyToTag } : {}) } : {}),
       });
     });
     res.status(201).json({ id: commentRef.id });
@@ -425,7 +500,8 @@ export function createStudentApi({ db, auth, signMedia, chapterCourseId, deletio
         targetId,
         postId,
         reportedUserUid: target.authorUid || null,
-        reportedUsername: target.official ? 'Orange Elixirs' : (target.username || 'Student'),
+        reportedUsername: target.official ? 'Orange Elixirs' : safeName(target.username),
+        ...(target.official ? {} : { reportedUserTag: target.authorTag || (target.authorUid ? userTagForUid(target.authorUid) : null) }),
         content: content.slice(0, 2000),
         reason,
         reporterUid: req.uid,

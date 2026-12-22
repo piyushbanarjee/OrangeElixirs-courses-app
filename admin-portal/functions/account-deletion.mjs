@@ -9,14 +9,15 @@ export function createAppleTokenManager({
   clientId = process.env.APPLE_CLIENT_ID || '',
   teamId = process.env.APPLE_TEAM_ID || '',
   keyId = process.env.APPLE_KEY_ID || '',
-  privateKey = (process.env.APPLE_PRIVATE_KEY || '').replace(/\\n/g, '\n'),
+  privateKey = '',
   clientSecret = process.env.APPLE_CLIENT_SECRET || '',
   request = fetch,
   now = Date.now,
 } = {}) {
+  const normalizedPrivateKey = (typeof privateKey === 'string' ? privateKey : '').replace(/\\n/g, '\n');
   function resolveSecret() {
     if (clientSecret) return clientSecret;
-    if (!clientId || !teamId || !keyId || !privateKey) return '';
+    if (!clientId || !teamId || !keyId || !normalizedPrivateKey) return '';
     const iat = Math.floor(now() / 1000);
     const header = Buffer.from(JSON.stringify({ alg: 'ES256', kid: keyId })).toString('base64url');
     const claims = Buffer.from(JSON.stringify({
@@ -27,12 +28,12 @@ export function createAppleTokenManager({
       sub: clientId,
     })).toString('base64url');
     const payload = `${header}.${claims}`;
-    const signature = createSign('SHA256').update(payload).sign({ key: privateKey, dsaEncoding: 'ieee-p1363' }).toString('base64url');
+    const signature = createSign('SHA256').update(payload).sign({ key: normalizedPrivateKey, dsaEncoding: 'ieee-p1363' }).toString('base64url');
     return `${payload}.${signature}`;
   }
 
   return {
-    configured: Boolean(clientId && (clientSecret || (teamId && keyId && privateKey))),
+    configured: Boolean(clientId && (clientSecret || (teamId && keyId && normalizedPrivateKey))),
     async exchangeCode(code) {
       const secret = resolveSecret();
       if (!clientId || !secret || !code) return null;

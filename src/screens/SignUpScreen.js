@@ -13,11 +13,10 @@ import * as NavigationBar from 'expo-navigation-bar';
 import { GoogleSignin } from '@react-native-google-signin/google-signin';
 import { AntDesign } from '@expo/vector-icons';
 import { signInWithCredential, GoogleAuthProvider, signOut } from 'firebase/auth';
-import { doc, setDoc, getDoc } from 'firebase/firestore';
 import { AppleAuthenticationButton, AppleAuthenticationButtonType, AppleAuthenticationButtonStyle } from 'expo-apple-authentication';
 import { appleCredential } from '../services/accountIdentity';
 import { studentApi } from '../services/studentApi';
-import { auth, db } from '../config/firebase';
+import { auth } from '../config/firebase';
 import { StudioScreen, studioStyles, studio } from '../components/StudioScreen';
 import { colors } from '../theme/colors';
 import { configureGoogleSignIn } from '../config/google';
@@ -74,11 +73,8 @@ export default function SignUpScreen({ navigation }) {
         const result = await studentApi('/account/session', {});
         if (result.deletionCancelled) Alert.alert('Deletion canceled', 'Your account is active again.');
       } catch (error) {
-        // Older preview deployments may not have the account session endpoint yet.
-        if (error.status !== 404) {
-          await signOut(auth);
-          throw error;
-        }
+        await signOut(auth);
+        throw error;
       }
 
       if (apple && appleDisplayName && !user.displayName) {
@@ -86,19 +82,6 @@ export default function SignUpScreen({ navigation }) {
           .then(() => Promise.all([user.reload(), user.getIdToken(true)]))
           .catch(() => {});
       }
-
-      // Authority fields are only written on initial creation, never during profile sync.
-      const userDocRef = doc(db, 'users', user.uid);
-      const userDocSnap = await getDoc(userDocRef);
-      const normalizedEmail = user.email ? user.email.toLowerCase() : null;
-      await setDoc(userDocRef, {
-        uid: user.uid,
-        ...(normalizedEmail ? { email: normalizedEmail } : {}),
-        displayName: user.displayName || 'Active Student',
-        photoURL: user.photoURL || null,
-        ...(!userDocSnap.exists() ? { role: 'user' } : {}),
-        updatedAt: new Date().toISOString()
-      }, { merge: true });
 
       authorizePinChange(user.uid);
       if (!auth.currentUser?.displayName) {

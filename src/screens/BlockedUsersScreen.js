@@ -2,7 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { ActivityIndicator, Alert, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { collection, deleteDoc, doc, onSnapshot } from 'firebase/firestore';
 import { auth, db } from '../config/firebase';
-import { disambiguateUsers } from '../domain/userDisplay';
+import { formatUserDisplay } from '../domain/userDisplay';
 import { StudioScreen, studioStyles, studio } from '../components/StudioScreen';
 import { colors } from '../theme/colors';
 
@@ -35,10 +35,6 @@ export default function BlockedUsersScreen() {
     ]);
   };
 
-  const formatBlocked = disambiguateUsers(
-    items.map(item => ({ username: item.username || 'Blocked user', authorUid: item.id })),
-  );
-
   return <StudioScreen header>
     <Text accessibilityRole="header" style={studioStyles.heading}>Blocked users</Text>
     <Text style={studioStyles.body}>Blocked members are hidden from your community forum.</Text>
@@ -47,7 +43,7 @@ export default function BlockedUsersScreen() {
         <Text style={studioStyles.body}>You have not blocked anyone.</Text>
       </View> :
       items.map(item => {
-        const display = formatBlocked({ username: item.username || 'Blocked user', authorUid: item.id });
+        const display = formatUserDisplay({ username: item.username || 'Blocked user', tag: item.tag, uid: item.id });
         return <View key={item.id} style={styles.row}>
           <Text style={styles.name}>{display}</Text>
           <TouchableOpacity accessibilityRole="button" accessibilityLabel={`Unblock ${display}`}

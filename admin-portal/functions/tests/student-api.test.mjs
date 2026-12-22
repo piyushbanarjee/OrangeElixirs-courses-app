@@ -271,13 +271,15 @@ describe('Student learning service', { skip: !process.env.FIRESTORE_EMULATOR_HOS
     assert.match(paidMedia.body.pdfUrl, /paid\.pdf\?token=signed/);
   });
 
-  test('profile endpoint updates displayName in Auth and Firestore and rejects banned or reserved names', async () => {
+  test('profile and session endpoints update displayName and fixed tag with 1-day rename cooldown', async () => {
     const authUpdates = [];
     const auth = {
       verifyIdToken: async uid => {
         if (uid === 'expired') throw new Error('Expired');
         return {
           uid,
+          name: uid === 'bypass' ? 'Site Admin' : undefined,
+          auth_time: clock / 1000,
           email: uid === 'noemail' ? undefined : `${uid}@example.com`,
           email_verified: true,
           course_reviewer: uid === 'reviewer',
@@ -290,20 +292,116 @@ describe('Student learning service', { skip: !process.env.FIRESTORE_EMULATOR_HOS
     await request(profileApp).post('/account/profile').send({ displayName: 'Alice' }).expect(401);
     await request(profileApp).post('/account/profile').set('Authorization', 'Bearer alice').send({ displayName: 'A' }).expect(400);
     await request(profileApp).post('/account/profile').set('Authorization', 'Bearer alice').send({ displayName: 'Orange Elixirs Official' }).expect(400);
-    await request(profileApp).post('/account/profile').set('Authorization', 'Bearer alice').send({ displayName: 'Site Admin' }).expect(400);
-    await request(profileApp).post('/account/profile').set('Authorization', 'Bearer alice').send({ displayName: 'Forum Moderator' }).expect(400);
+    await request(profileApp).post('/account/profile').set('Authorization', 'Bearer alice').send({ displayName: '0range Elixirs' }).expect(400);
+    await request(profileApp).post('/account/profile').set('Authorization', 'Bearer alice').send({ displayName: 'Adm1n' }).expect(400);
+    await request(profileApp).post('/account/profile').set('Authorization', 'Bearer alice').send({ displayName: 'Mod erator' }).expect(400);
     await request(profileApp).post('/account/profile').set('Authorization', 'Bearer alice').send({ displayName: 'Rahul fuck' }).expect(400);
+
+    const sessionRes = await request(profileApp).post('/account/session')
+      .set('Authorization', 'Bearer bypass')
+      .send({})
+      .expect(200);
+    assert.equal(sessionRes.body.displayName, 'Active Student');
+    assert.match(sessionRes.body.tag, /^[a-z0-9]{4}$/);
+    const bypassDoc = (await db.doc('users/bypass').get()).data();
+    assert.equal(bypassDoc.displayName, 'Active Student');
+    assert.equal(bypassDoc.tag, sessionRes.body.tag);
+    assert.equal(bypassDoc.role, 'user');
 
     const ok = await request(profileApp).post('/account/profile')
       .set('Authorization', 'Bearer noemail')
-      .send({ displayName: '  Rahul Sharma  ' })
+      .send({ displayName: '  Padmini Rao  ' })
       .expect(200);
-    assert.equal(ok.body.displayName, 'Rahul Sharma');
-    assert.deepEqual(authUpdates, [{ uid: 'noemail', displayName: 'Rahul Sharma' }]);
+    assert.equal(ok.body.displayName, 'Padmini Rao');
+    assert.match(ok.body.tag, /^[a-z0-9]{4}$/);
+    assert.deepEqual(authUpdates, [{ uid: 'noemail', displayName: 'Padmini Rao' }]);
     const saved = (await db.doc('users/noemail').get()).data();
-    assert.equal(saved.displayName, 'Rahul Sharma');
+    assert.equal(saved.displayName, 'Padmini Rao');
+    assert.equal(saved.tag, ok.body.tag);
     assert.equal(saved.role, 'user');
     assert.equal(saved.email, undefined);
+
+    const cooldown = await request(profileApp).post('/account/profile')
+      .set('Authorization', 'Bearer noemail')
+      .send({ displayName: 'Rahul Sharma' })
+      .expect(429);
+    assert.match(cooldown.body.error, /once per day/i);
+
+    clock += 86400000;
+    const renamed = await request(profileApp).post('/account/profile')
+      .set('Authorization', 'Bearer noemail')
+      .send({ displayName: 'Rahul Sharma' })
+      .expect(200);
+    assert.equal(renamed.body.displayName, 'Rahul Sharma');
+    assert.equal(renamed.body.tag, ok.body.tag);
+  });
+
+  test('forum bypass usernames are scrubbed and forum search enforces min length, read cap of 100, and rate limit', async () => {
+    await db.doc('users/forged').set({ email: 'forged@example.com', displayName: '0range Elixirs', tag: 'f0rg' });
+    const postRes = await as('post', '/forum/posts', 'forged')
+      .send({ title: 'Sensex basics', body: 'Index investing overview' })
+      .expect(201);
+    const createdPost = (await db.doc('forum_posts/' + postRes.body.id).get()).data();
+    assert.equal(createdPost.username, 'Active Student');
+    assert.equal(createdPost.authorTag, 'f0rg');
+
+    const commentRes = await as('post', `/forum/posts/${postRes.body.id}/comments`, 'forged')
+      .send({ text: 'First reply' })
+      .expect(201);
+    const createdComment = (await db.doc(`forum_posts/${postRes.body.id}/comments/${commentRes.body.id}`).get()).data();
+    assert.equal(createdComment.username, 'Active Student');
+    assert.equal(createdComment.authorTag, 'f0rg');
+
+    const observedLimits = [];
+    const trackedDb = new Proxy(db, {
+      get(target, prop) {
+        if (prop === 'collection') {
+          return path => {
+            const col = target.collection(path);
+            if (path !== 'forum_posts') return col;
+            return new Proxy(col, {
+              get(cTarget, cProp) {
+                if (cProp !== 'orderBy') return cTarget[cProp].bind(cTarget);
+                return (...args) => {
+                  const ordered = cTarget.orderBy(...args);
+                  return new Proxy(ordered, {
+                    get(oTarget, oProp) {
+                      if (oProp !== 'limit') return oTarget[oProp].bind(oTarget);
+                      return count => {
+                        observedLimits.push(count);
+                        return oTarget.limit(count);
+                      };
+                    },
+                  });
+                };
+              },
+            });
+          };
+        }
+        return typeof target[prop] === 'function' ? target[prop].bind(target) : target[prop];
+      },
+    });
+    const searchApp = createStudentApi({
+      db: trackedDb,
+      auth: { verifyIdToken: async uid => ({ uid, email_verified: true, firebase: { sign_in_provider: 'google.com' } }) },
+      now: () => clock,
+    });
+    const search = (q, uid = 'alice') => request(searchApp)
+      .get('/forum/posts?q=' + encodeURIComponent(q))
+      .set('Authorization', 'Bearer ' + uid);
+
+    const shortRes = await search('ab').expect(200);
+    assert.deepEqual(shortRes.body.items, []);
+    assert.deepEqual(observedLimits, []);
+
+    const hitRes = await search('sensex').expect(200);
+    assert.equal(hitRes.body.items.length, 1);
+    assert.equal(hitRes.body.items[0].username, 'Active Student');
+    assert.equal(hitRes.body.items[0].authorTag, 'f0rg');
+    assert.deepEqual(observedLimits, [100]);
+
+    for (let i = 0; i < 29; i += 1) await search('sensex').expect(200);
+    await search('sensex').expect(429);
   });
 
   test('account deletion purges Firestore data, likes, reports, rate limits, Apple tokens, and tester grants even when Auth user is missing', async () => {

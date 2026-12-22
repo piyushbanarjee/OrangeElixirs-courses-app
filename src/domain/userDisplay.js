@@ -1,18 +1,17 @@
-export function disambiguateUsers(users = []) {
-  const byName = new Map();
-  for (const user of users) {
-    const name = user?.username;
-    const uid = user?.authorUid;
-    if (!name || !uid) continue;
-    if (!byName.has(name)) byName.set(name, new Set());
-    byName.get(name).add(uid);
+export function userTagForUid(uid) {
+  if (typeof uid !== 'string' || !uid) return '0000';
+  let hash = 2166136261;
+  for (let i = 0; i < uid.length; i += 1) {
+    hash ^= uid.charCodeAt(i);
+    hash = Math.imul(hash, 16777619) >>> 0;
   }
-  const dupes = new Set(
-    [...byName.entries()].filter(([, uids]) => uids.size > 1).map(([name]) => name),
-  );
-  return user => {
-    const name = user?.username || 'Student';
-    if (user?.official) return name;
-    return dupes.has(name) && user?.authorUid ? `${name} #${user.authorUid.slice(-4)}` : name;
-  };
+  return hash.toString(36).padStart(4, '0').slice(-4).toLowerCase();
+}
+
+export function formatUserDisplay(user) {
+  const name = user?.username || 'Student';
+  if (user?.official === true) return name;
+  const uid = user?.authorUid || user?.uid || user?.id;
+  const tag = user?.authorTag || user?.tag || (uid ? userTagForUid(uid) : '');
+  return tag ? `${name} #${tag}` : name;
 }

@@ -74,7 +74,28 @@ export function assertRole(staff, ownerOnly = false) {
   requireValue(!ownerOnly || staff.role === 'owner', 'Only the owner can perform this action.', 403);
 }
 
-const BANNED_WORDS = ['bitch', 'fuck', 'sex', 'pimp', 'whore', 'bdsm', 'porn', 'pornography', 'piss', 'ass', 'shit', 'rape', 'chutiya', 'chod', 'chud', 'gaand', 'bhosdi', 'kutta', 'randi'];
+export const BANNED_WORDS = ['bitch', 'fuck', 'sex', 'pimp', 'whore', 'bdsm', 'porn', 'pornography', 'piss', 'ass', 'shit', 'rape', 'chutiya', 'chod', 'chud', 'gaand', 'bhosdi', 'kutta', 'randi'];
+
+const norm = s =>
+  s
+    .normalize('NFKD')
+    .toLowerCase()
+    .replace(/[\u200b-\u200d\ufeff\u0300-\u036f]/g, '')
+    .replace(/0/g, 'o')
+    .replace(/[1!]/g, 'i')
+    .replace(/\$/g, 's')
+    .replace(/@/g, 'a');
+
+export function isReservedDisplayName(name) {
+  if (typeof name !== 'string') return false;
+  const normalized = norm(name);
+  const squashed = normalized.replace(/[^a-z]/g, '');
+  return (
+    /orangeel[ie]x[ie]rs/.test(squashed) ||
+    squashed.includes('moderator') ||
+    /(^|[^a-z])admin(istrator)?([^a-z]|$)/.test(normalized)
+  );
+}
 
 export function isBannedText(value) {
   return typeof value === 'string' && value.toLowerCase().split(/[^a-z]+/).some(word => BANNED_WORDS.includes(word));
@@ -84,10 +105,16 @@ export function validateDisplayName(value) {
   const name = text(value, 'Display name', 60);
   requireValue(name.length >= 2, 'Display name must contain 2–60 characters.');
   requireValue(!isBannedText(name), 'Please choose a respectful display name.');
-  const lower = name.toLowerCase();
-  requireValue(
-    !lower.includes('orange elixirs') && !lower.includes('admin') && !lower.includes('moderator'),
-    'This display name is reserved.',
-  );
+  requireValue(!isReservedDisplayName(name), 'This display name is reserved.');
   return name;
+}
+
+export function userTagForUid(uid) {
+  if (typeof uid !== 'string' || !uid) return '0000';
+  let hash = 2166136261;
+  for (let i = 0; i < uid.length; i += 1) {
+    hash ^= uid.charCodeAt(i);
+    hash = Math.imul(hash, 16777619) >>> 0;
+  }
+  return hash.toString(36).padStart(4, '0').slice(-4).toLowerCase();
 }

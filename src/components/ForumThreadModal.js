@@ -1,6 +1,7 @@
 import React, { useRef } from 'react';
 import { ActivityIndicator, FlatList, Image, Modal, StyleSheet, Text, TextInput, TouchableOpacity, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { formatUserDisplay } from '../domain/userDisplay';
 import { colors } from '../theme/colors';
 
 export default function ForumThreadModal({
@@ -24,7 +25,7 @@ export default function ForumThreadModal({
   onReportReply,
   currentUser,
   likedCommentIds,
-  formatAuthor = u => u?.username || 'Student',
+  formatAuthor = formatUserDisplay,
   keyboardHeight,
   formatRelativeTime,
   onClose,
@@ -118,7 +119,8 @@ export default function ForumThreadModal({
                             <Text style={styles.replyLabel}>
                               reply to <Text style={{ fontWeight: 'bold' }}>@{(() => {
                                 const parent = item.parentId ? comments.find(c => c.id === item.parentId) : null;
-                                return parent ? formatAuthor(parent) : item.replyToUsername;
+                                if (parent) return formatAuthor(parent);
+                                return item.replyToTag ? `${item.replyToUsername} #${item.replyToTag}` : item.replyToUsername;
                               })()}</Text>
                             </Text>
                           )}
@@ -183,7 +185,7 @@ export default function ForumThreadModal({
           {replyingTo && (
             <View style={styles.replyingBanner}>
               <Text style={styles.replyingText}>
-                Replying to <Text style={{ fontWeight: 'bold' }}>@{replyingTo.username}</Text>
+                Replying to <Text style={{ fontWeight: 'bold' }}>@{replyingTo.label || formatAuthor(replyingTo)}</Text>
               </Text>
               <TouchableOpacity accessibilityRole="button" accessibilityLabel="Cancel reply" style={styles.touchAction} onPress={onCancelReply}>
                 <Text style={styles.cancelReplyText}>✕ Cancel</Text>
@@ -196,7 +198,7 @@ export default function ForumThreadModal({
               ref={commentInputRef}
               style={styles.input}
               accessibilityLabel="Write a response"
-              placeholder={replyingTo ? `Reply to @${replyingTo.username}...` : 'Write a response...'}
+              placeholder={replyingTo ? `Reply to @${replyingTo.label || formatAuthor(replyingTo)}...` : 'Write a response...'}
               placeholderTextColor={colors.textMuted}
               value={newCommentText}
               onChangeText={onChangeCommentText}

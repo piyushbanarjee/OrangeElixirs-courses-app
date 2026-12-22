@@ -10,14 +10,6 @@ service cloud.firestore {
             get(/databases/$(database)/documents/review_access/$(request.auth.uid)).data.expiresAtMs > request.time.toMillis()));
     }
     function self(uid) { return signedIn() && request.auth.uid == uid; }
-    function googleIdentity(data) {
-      return signedIn() && request.auth.token.firebase.sign_in_provider in ['google.com', 'apple.com'] &&
-        request.auth.token.email_verified == true &&
-        (!('email' in data) || data.email == request.auth.token.get('email', '').lower()) &&
-        data.uid == request.auth.uid &&
-        data.displayName == request.auth.token.get('name', 'Active Student') &&
-        data.photoURL == request.auth.token.get('picture', null);
-    }
     match /staff/{uid} { allow read, write: if false; }
     match /admin_audit/{id} { allow read, write: if false; }
     match /admin_media/{id} { allow read, write: if false; }
@@ -26,16 +18,13 @@ service cloud.firestore {
     match /sandbox_testers/{uid} { allow read, write: if false; }
     match /users/{uid} {
       allow read: if self(uid);
-      allow create: if self(uid) && googleIdentity(request.resource.data) &&
-        request.resource.data.keys().hasOnly(['uid', 'email', 'displayName', 'photoURL', 'role', 'updatedAt']) && request.resource.data.role == 'user';
-      allow update: if self(uid) && googleIdentity(request.resource.data) &&
-        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['uid', 'email', 'displayName', 'photoURL', 'updatedAt']);
-      allow delete: if false;
+      allow write: if false;
       match /blocked_users/{targetUid} {
         allow read, delete: if self(uid);
         allow create, update: if self(uid) && targetUid != uid &&
-          request.resource.data.keys().hasOnly(['blocked', 'username']) && request.resource.data.blocked == true &&
-          (!('username' in request.resource.data) || (request.resource.data.username is string && request.resource.data.username.size() <= 160));
+          request.resource.data.keys().hasOnly(['blocked', 'username', 'tag']) && request.resource.data.blocked == true &&
+          (!('username' in request.resource.data) || (request.resource.data.username is string && request.resource.data.username.size() <= 160)) &&
+          (!('tag' in request.resource.data) || (request.resource.data.tag is string && request.resource.data.tag.size() <= 16));
       }
       match /user_progress/{courseId} {
         allow read: if self(uid);

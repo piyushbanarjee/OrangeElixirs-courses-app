@@ -16,23 +16,24 @@ import { createPurchaseWebhook } from './purchase-webhook.mjs';
 initializeApp();
 const db = getFirestore();
 const extraOrigins = defineString('ADMIN_ALLOWED_ORIGINS', { default: '' });
+const applePrivateKey = defineSecret('APPLE_PRIVATE_KEY');
 const courseId = 'orange-elixirs-course';
 const deletionWorkerEnabled = process.env.ENABLE_ACCOUNT_DELETION_WORKER !== 'false';
 const webhookEnabled = process.env.ENABLE_REVENUECAT_WEBHOOK === 'true';
-const appleTokens = createAppleTokenManager();
+const getAppleTokens = () => createAppleTokenManager({ privateKey: applePrivateKey.value() || '' });
 
 if ((process.env.APPLE_PASS_PRODUCT_ID || process.env.GOOGLE_PASS_PRODUCT_ID) && !webhookEnabled) {
   throw new Error('ENABLE_REVENUECAT_WEBHOOK must be true when store product IDs are configured.');
 }
 
-export const studentApi = onRequest({ region: 'asia-south1', maxInstances: 3, timeoutSeconds: 30 }, (req, res) => {
+export const studentApi = onRequest({ region: 'asia-south1', maxInstances: 3, timeoutSeconds: 30, secrets: [applePrivateKey] }, (req, res) => {
   req.url = req.url.replace(/^\/account-api(?=\/)/, '');
   return createStudentApi({
     db, auth: getAuth(),
     chapterCourseId: courseId,
     signMedia: createChapterStorage(getStorage().bucket()).signMedia,
     deletionWorkerEnabled,
-    appleTokens,
+    appleTokens: getAppleTokens(),
   })(req, res);
 });
 
@@ -53,8 +54,8 @@ export const forumReplyCreated = onDocumentCreated({
 }, event => handleReplyCreated(db, event));
 
 export const completeAccountDeletions = deletionWorkerEnabled ? onSchedule({
-  schedule: 'every 60 minutes', region: 'asia-south1', timeoutSeconds: 540, maxInstances: 1,
-}, () => processDueAccountDeletions({ db, auth: getAuth(), appleTokens })) : undefined;
+  schedule: 'every 60 minutes', region: 'asia-south1', timeoutSeconds: 540, maxInstances: 1, secrets: [applePrivateKey],
+}, () => processDueAccountDeletions({ db, auth: getAuth(), appleTokens: getAppleTokens() })) : undefined;
 
 function configurePurchaseWebhook() {
   const appleProduct = defineString('APPLE_PASS_PRODUCT_ID');

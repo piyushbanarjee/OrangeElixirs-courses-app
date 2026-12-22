@@ -14,14 +14,21 @@ beforeEach(async () => { await env.clearFirestore(); await env.withSecurityRules
   await setDoc(doc(db, 'forum_posts', 'question', 'likes', 'bob'), { uid: 'bob' });
 }); });
 const client = uid => env.authenticatedContext(uid, claims(uid)).firestore();
-test('students may sync Google identity but cannot grant roles, remove bans or read other profiles', async () => {
-  const db = client('alice'); await assertSucceeds(updateDoc(doc(db, 'users', 'alice'), { updatedAt: 'today' }));
-  for (const update of [{ role: 'owner' }, { isAdmin: true }, { blockedUntil: null }, { displayName: 'Someone else' }]) await assertFails(updateDoc(doc(db, 'users', 'alice'), update));
+test('students can read own profile, update own blocked_users, and cannot write users directly', async () => {
+  const db = client('alice');
+  await assertSucceeds(getDoc(doc(db, 'users', 'alice')));
+  await assertSucceeds(setDoc(doc(db, 'users', 'alice', 'blocked_users', 'bob'), { blocked: true, username: 'Bob', tag: 'ab12' }));
+  for (const update of [{ updatedAt: 'today' }, { role: 'owner' }, { isAdmin: true }, { blockedUntil: null }, { displayName: 'Someone else' }]) {
+    await assertFails(updateDoc(doc(db, 'users', 'alice'), update));
+  }
+  await assertFails(deleteDoc(doc(db, 'users', 'alice')));
   await assertFails(getDoc(doc(db, 'users', 'bob'))); await assertFails(getDocs(collection(db, 'users')));
 });
-test('new Google user cannot create a privileged profile or staff record', async () => {
-  const db = client('new'); await assertFails(setDoc(doc(db, 'users', 'new'), { ...profile('new'), role: 'admin' }));
-  await assertSucceeds(setDoc(doc(db, 'users', 'new'), profile('new'))); await assertFails(setDoc(doc(db, 'staff', 'new'), { role: 'owner' }));
+test('new Google user cannot create a users record or staff record from a client', async () => {
+  const db = client('new');
+  await assertFails(setDoc(doc(db, 'users', 'new'), { ...profile('new'), role: 'admin' }));
+  await assertFails(setDoc(doc(db, 'users', 'new'), profile('new')));
+  await assertFails(setDoc(doc(db, 'staff', 'new'), { role: 'owner' }));
 });
 test('legacy admin flags and even staff membership cannot write privileged data from a client', async () => {
   await env.withSecurityRulesDisabled(async ctx => { await updateDoc(doc(ctx.firestore(), 'users', 'alice'), { role: 'owner', isAdmin: true }); await setDoc(doc(ctx.firestore(), 'staff', 'alice'), { role: 'owner' }); });

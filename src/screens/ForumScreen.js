@@ -29,7 +29,7 @@ import {
 import { onAuthStateChanged } from 'firebase/auth';
 import { auth, db } from '../config/firebase';
 import { isBanned } from '../domain/forumModeration';
-import { disambiguateUsers } from '../domain/userDisplay';
+import { formatUserDisplay, userTagForUid } from '../domain/userDisplay';
 import { studentApi, studentApiRequest } from '../services/studentApi';
 import ForumThreadModal from '../components/ForumThreadModal';
 import ReportModal from '../components/ReportModal';
@@ -164,6 +164,7 @@ export default function ForumScreen({ route, navigation }) {
           await setDoc(doc(db, 'users', currentUser.uid, 'blocked_users', item.authorUid), {
             blocked: true,
             username: (item.username || 'Student').slice(0, 160),
+            tag: item.authorTag || userTagForUid(item.authorUid),
           });
         } catch {
           Alert.alert('Could not block this user', 'Please try again.');
@@ -174,7 +175,7 @@ export default function ForumScreen({ route, navigation }) {
 
   useEffect(() => {
     const q = search.trim();
-    if (!q || !currentUser) {
+    if (q.length < 3 || !currentUser) {
       setSearchResults(null);
       return;
     }
@@ -358,10 +359,7 @@ export default function ForumScreen({ route, navigation }) {
     return [...merged.values()];
   }, [comments, extraComments]);
 
-  const formatAuthor = React.useMemo(
-    () => disambiguateUsers([...filteredPosts, ...allComments]),
-    [filteredPosts, allComments],
-  );
+  const formatAuthor = formatUserDisplay;
 
   useEffect(() => {
     if (!currentUser?.uid || !selectedPost?.id || !allComments.length) return;
@@ -513,13 +511,18 @@ export default function ForumScreen({ route, navigation }) {
           {
             id: created.id,
             authorUid: currentUser.uid,
+            authorTag: userTagForUid(currentUser.uid),
             username: currentUser.displayName || 'Active Student',
             photoURL: currentUser.photoURL || null,
             text,
             likes: 0,
             deleted: false,
             createdAt: new Date().toISOString(),
-            ...(replyingTo ? { parentId: replyingTo.id, replyToUsername: replyingTo.username } : {}),
+            ...(replyingTo ? {
+              parentId: replyingTo.id,
+              replyToUsername: replyingTo.username,
+              ...(replyingTo.tag ? { replyToTag: replyingTo.tag } : {}),
+            } : {}),
           },
         ]);
       }
@@ -677,7 +680,12 @@ export default function ForumScreen({ route, navigation }) {
         submittingComment={submittingComment}
         replyingTo={replyingTo}
         onCancelReply={() => setReplyingTo(null)}
-        onStartReply={comment => setReplyingTo({ id: comment.id, username: formatAuthor(comment) })}
+        onStartReply={comment => setReplyingTo({
+          id: comment.id,
+          username: comment.official ? 'Orange Elixirs' : (comment.username || 'Student'),
+          tag: comment.official ? null : (comment.authorTag || (comment.authorUid ? userTagForUid(comment.authorUid) : null)),
+          label: formatAuthor(comment),
+        })}
         onAddComment={handleAddComment}
         onLikeComment={handleLikeComment}
         onDeleteComment={handleDeleteComment}

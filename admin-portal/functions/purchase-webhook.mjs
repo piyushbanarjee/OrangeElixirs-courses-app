@@ -59,6 +59,7 @@ export function createPurchaseWebhook({ db, secret, courseId, products, environm
     const { type, store, product_id: product, new_product_id: newProduct, transaction_id: transaction, app_user_id: uid } = event || {};
     if (!courseId || !['PRODUCTION', 'SANDBOX'].includes(event?.environment)) return res.sendStatus(204);
     if (event.environment !== environment && event.environment !== 'SANDBOX') return res.sendStatus(204);
+    if (store === 'TEST_STORE' && event.environment !== 'SANDBOX') return res.sendStatus(204);
 
     if (type === 'TRANSFER') {
       const fromUids = Array.isArray(event.transferred_from) ? event.transferred_from : [];

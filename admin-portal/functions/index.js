@@ -59,12 +59,17 @@ export const completeAccountDeletions = deletionWorkerEnabled ? onSchedule({
 function configurePurchaseWebhook() {
   const appleProduct = defineString('APPLE_PASS_PRODUCT_ID');
   const googleProduct = defineString('GOOGLE_PASS_PRODUCT_ID');
+  const testProduct = defineString('TEST_PASS_PRODUCT_ID', { default: '' });
   const revenueCatSecret = defineSecret('REVENUECAT_WEBHOOK_SECRET');
   return onRequest({
     region: 'asia-south1', maxInstances: 3, timeoutSeconds: 30, secrets: [revenueCatSecret],
   }, (req, res) => createPurchaseWebhook({
     db, secret: revenueCatSecret.value(), courseId,
-    products: { APP_STORE: appleProduct.value(), PLAY_STORE: googleProduct.value() },
+    products: {
+      APP_STORE: appleProduct.value(),
+      PLAY_STORE: googleProduct.value(),
+      ...(testProduct.value() ? { TEST_STORE: testProduct.value() } : {}),
+    },
   })(req, res));
 }
 

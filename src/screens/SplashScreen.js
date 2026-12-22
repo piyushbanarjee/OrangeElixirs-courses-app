@@ -26,10 +26,10 @@ export default function SplashScreen({ navigation }) {
             const savedPin = await pinStore.hasPin(user.uid);
             if (!active || auth.currentUser?.uid !== user.uid) return;
             if (savedPin) {
-              // PIN exists -> Securely lock app and ask for PIN/Biometrics
               navigation.replace('PinLogin');
+            } else if (!user.displayName) {
+              navigation.replace('ChooseName');
             } else {
-              // Authenticated but no PIN set up yet -> Go to Setup
               navigation.replace('PinSetup');
             }
           } catch (err) {

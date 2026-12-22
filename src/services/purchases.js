@@ -2,11 +2,12 @@ import { Platform } from 'react-native';
 import Purchases from 'react-native-purchases';
 import { auth } from '../config/firebase';
 
-const apiKey = (__DEV__ && process.env.EXPO_PUBLIC_REVENUECAT_TEST_STORE_KEY) || Platform.select({
+const useTestStore = Boolean(__DEV__ && process.env.EXPO_PUBLIC_REVENUECAT_TEST_STORE_KEY);
+const apiKey = (useTestStore && process.env.EXPO_PUBLIC_REVENUECAT_TEST_STORE_KEY) || Platform.select({
   ios: process.env.EXPO_PUBLIC_REVENUECAT_IOS_KEY || process.env.EXPO_PUBLIC_REVENUECAT_APPLE_KEY,
   android: process.env.EXPO_PUBLIC_REVENUECAT_ANDROID_KEY || process.env.EXPO_PUBLIC_REVENUECAT_GOOGLE_KEY,
 });
-const productId = Platform.select({
+const productId = (useTestStore && process.env.EXPO_PUBLIC_TEST_PASS_PRODUCT_ID) || Platform.select({
   ios: process.env.EXPO_PUBLIC_APPLE_PASS_PRODUCT_ID,
   android: process.env.EXPO_PUBLIC_GOOGLE_PASS_PRODUCT_ID,
 });

@@ -29,6 +29,7 @@ import {
 import { onAuthStateChanged } from 'firebase/auth';
 import { auth, db } from '../config/firebase';
 import { isBanned } from '../domain/forumModeration';
+import { disambiguateUsers } from '../domain/userDisplay';
 import { studentApi, studentApiRequest } from '../services/studentApi';
 import ForumThreadModal from '../components/ForumThreadModal';
 import ReportModal from '../components/ReportModal';
@@ -357,6 +358,11 @@ export default function ForumScreen({ route, navigation }) {
     return [...merged.values()];
   }, [comments, extraComments]);
 
+  const formatAuthor = React.useMemo(
+    () => disambiguateUsers([...filteredPosts, ...allComments]),
+    [filteredPosts, allComments],
+  );
+
   useEffect(() => {
     if (!currentUser?.uid || !selectedPost?.id || !allComments.length) return;
     const pending = allComments
@@ -564,7 +570,7 @@ export default function ForumScreen({ route, navigation }) {
               )}
               <View>
                 <View style={styles.usernameRow}>
-                  <Text style={styles.username}>{item.username}</Text>
+                  <Text style={styles.username}>{formatAuthor(item)}</Text>
                   {item.official === true && <Text accessibilityLabel="Official Orange Elixirs" style={{ color: '#1685D1' }}>✓</Text>}
                 </View>
                 <Text style={styles.time}>{formatRelativeTime(item.createdAt, item.time)}</Text>
@@ -671,7 +677,7 @@ export default function ForumScreen({ route, navigation }) {
         submittingComment={submittingComment}
         replyingTo={replyingTo}
         onCancelReply={() => setReplyingTo(null)}
-        onStartReply={comment => setReplyingTo({ id: comment.id, username: comment.username })}
+        onStartReply={comment => setReplyingTo({ id: comment.id, username: formatAuthor(comment) })}
         onAddComment={handleAddComment}
         onLikeComment={handleLikeComment}
         onDeleteComment={handleDeleteComment}
@@ -679,6 +685,7 @@ export default function ForumScreen({ route, navigation }) {
         onReportReply={item => handleReport('reply', item)}
         currentUser={currentUser}
         likedCommentIds={likedCommentIds}
+        formatAuthor={formatAuthor}
         keyboardHeight={keyboardHeight}
         formatRelativeTime={formatRelativeTime}
         onClose={() => { setCommentModalVisible(false); setSelectedPost(null); setReplyingTo(null); }}

@@ -142,4 +142,34 @@ test('verified pass is idempotent, stacks, gates sandbox by tester allowlist, an
     app_user_id: 'sub-user',
   }), 204);
   assert.equal(records.get('users/sub-user/enrollments/course').status, 'expired');
+
+  assert.equal(await send({
+    store: 'TEST_STORE',
+    product_id: 'test_pass',
+    transaction_id: 'test-1',
+    app_user_id: 'reviewer',
+    environment: 'SANDBOX',
+  }), 204);
+  assert.equal(records.has('users/reviewer/purchases/' + createHash('sha256').update('SANDBOX:TEST_STORE:test-1').digest('hex')), false);
+
+  const testWebhook = createPurchaseWebhook({
+    db,
+    secret: 'example',
+    courseId: 'course',
+    products: { APP_STORE: 'pass', TEST_STORE: 'test_pass' },
+    now: () => now,
+  });
+  const sendTest = updated => testWebhook({
+    method: 'POST',
+    get: () => 'Bearer example',
+    body: { event: { ...event, ...updated } },
+  }, { sendStatus: status => status });
+  assert.equal(await sendTest({
+    store: 'TEST_STORE',
+    product_id: 'test_pass',
+    transaction_id: 'test-2',
+    app_user_id: 'reviewer',
+    environment: 'SANDBOX',
+  }), 204);
+  assert.equal(records.has('users/reviewer/purchases/' + createHash('sha256').update('SANDBOX:TEST_STORE:test-2').digest('hex')), true);
 });

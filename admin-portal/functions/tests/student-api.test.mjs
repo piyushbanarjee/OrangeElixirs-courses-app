@@ -271,6 +271,41 @@ describe('Student learning service', { skip: !process.env.FIRESTORE_EMULATOR_HOS
     assert.match(paidMedia.body.pdfUrl, /paid\.pdf\?token=signed/);
   });
 
+  test('profile endpoint updates displayName in Auth and Firestore and rejects banned or reserved names', async () => {
+    const authUpdates = [];
+    const auth = {
+      verifyIdToken: async uid => {
+        if (uid === 'expired') throw new Error('Expired');
+        return {
+          uid,
+          email: uid === 'noemail' ? undefined : `${uid}@example.com`,
+          email_verified: true,
+          course_reviewer: uid === 'reviewer',
+          firebase: { sign_in_provider: uid === 'reviewer' ? 'password' : 'apple.com' },
+        };
+      },
+      updateUser: async (uid, data) => { authUpdates.push({ uid, ...data }); },
+    };
+    const profileApp = createStudentApi({ db, auth, now: () => clock });
+    await request(profileApp).post('/account/profile').send({ displayName: 'Alice' }).expect(401);
+    await request(profileApp).post('/account/profile').set('Authorization', 'Bearer alice').send({ displayName: 'A' }).expect(400);
+    await request(profileApp).post('/account/profile').set('Authorization', 'Bearer alice').send({ displayName: 'Orange Elixirs Official' }).expect(400);
+    await request(profileApp).post('/account/profile').set('Authorization', 'Bearer alice').send({ displayName: 'Site Admin' }).expect(400);
+    await request(profileApp).post('/account/profile').set('Authorization', 'Bearer alice').send({ displayName: 'Forum Moderator' }).expect(400);
+    await request(profileApp).post('/account/profile').set('Authorization', 'Bearer alice').send({ displayName: 'Rahul fuck' }).expect(400);
+
+    const ok = await request(profileApp).post('/account/profile')
+      .set('Authorization', 'Bearer noemail')
+      .send({ displayName: '  Rahul Sharma  ' })
+      .expect(200);
+    assert.equal(ok.body.displayName, 'Rahul Sharma');
+    assert.deepEqual(authUpdates, [{ uid: 'noemail', displayName: 'Rahul Sharma' }]);
+    const saved = (await db.doc('users/noemail').get()).data();
+    assert.equal(saved.displayName, 'Rahul Sharma');
+    assert.equal(saved.role, 'user');
+    assert.equal(saved.email, undefined);
+  });
+
   test('account deletion purges Firestore data, likes, reports, rate limits, Apple tokens, and tester grants even when Auth user is missing', async () => {
     const exchanged = [];
     const revoked = [];

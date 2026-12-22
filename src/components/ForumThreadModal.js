@@ -24,6 +24,7 @@ export default function ForumThreadModal({
   onReportReply,
   currentUser,
   likedCommentIds,
+  formatAuthor = u => u?.username || 'Student',
   keyboardHeight,
   formatRelativeTime,
   onClose,
@@ -64,7 +65,7 @@ export default function ForumThreadModal({
                     )}
                     <View>
                       <View style={styles.usernameRow}>
-                        <Text style={styles.username}>{activePost.username}</Text>
+                        <Text style={styles.username}>{formatAuthor(activePost)}</Text>
                         {activePost.official === true && <Text style={{ color: '#1685D1' }}>✓</Text>}
                       </View>
                       <Text style={styles.time}>{formatRelativeTime(activePost.createdAt, activePost.time)}</Text>
@@ -111,11 +112,14 @@ export default function ForumThreadModal({
                       )}
                       <View style={{ flex: 1 }}>
                         <View style={styles.commentMetaRow}>
-                          <Text style={styles.commentUsername}>{item.username}</Text>
+                          <Text style={styles.commentUsername}>{formatAuthor(item)}</Text>
                           {item.official === true && <Text style={{ color: '#1685D1' }}>✓</Text>}
                           {item.replyToUsername && (
                             <Text style={styles.replyLabel}>
-                              reply to <Text style={{ fontWeight: 'bold' }}>@{item.replyToUsername}</Text>
+                              reply to <Text style={{ fontWeight: 'bold' }}>@{(() => {
+                                const parent = item.parentId ? comments.find(c => c.id === item.parentId) : null;
+                                return parent ? formatAuthor(parent) : item.replyToUsername;
+                              })()}</Text>
                             </Text>
                           )}
                           <Text style={styles.commentTime}>• {formatRelativeTime(item.createdAt, 'Just now')}</Text>

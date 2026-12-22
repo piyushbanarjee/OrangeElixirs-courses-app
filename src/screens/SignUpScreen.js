@@ -15,7 +15,7 @@ import { AntDesign } from '@expo/vector-icons';
 import { signInWithCredential, GoogleAuthProvider, signOut } from 'firebase/auth';
 import { doc, setDoc, getDoc } from 'firebase/firestore';
 import { AppleAuthenticationButton, AppleAuthenticationButtonType, AppleAuthenticationButtonStyle } from 'expo-apple-authentication';
-import { applyAppleDisplayName, appleCredential } from '../services/accountIdentity';
+import { appleCredential } from '../services/accountIdentity';
 import { studentApi } from '../services/studentApi';
 import { auth, db } from '../config/firebase';
 import { StudioScreen, studioStyles, studio } from '../components/StudioScreen';
@@ -69,7 +69,6 @@ export default function SignUpScreen({ navigation }) {
       }
       const userCredential = await signInWithCredential(auth, credential);
       const user = userCredential.user;
-      if (apple) await applyAppleDisplayName(user, appleDisplayName);
       identifyPurchases(user.uid).catch(() => {});
       try {
         const result = await studentApi('/account/session', {});
@@ -82,12 +81,19 @@ export default function SignUpScreen({ navigation }) {
         }
       }
 
+      if (apple && appleDisplayName && !user.displayName) {
+        await studentApi('/account/profile', { displayName: appleDisplayName })
+          .then(() => Promise.all([user.reload(), user.getIdToken(true)]))
+          .catch(() => {});
+      }
+
       // Authority fields are only written on initial creation, never during profile sync.
       const userDocRef = doc(db, 'users', user.uid);
       const userDocSnap = await getDoc(userDocRef);
+      const normalizedEmail = user.email ? user.email.toLowerCase() : null;
       await setDoc(userDocRef, {
         uid: user.uid,
-        email: user.email.toLowerCase(),
+        ...(normalizedEmail ? { email: normalizedEmail } : {}),
         displayName: user.displayName || 'Active Student',
         photoURL: user.photoURL || null,
         ...(!userDocSnap.exists() ? { role: 'user' } : {}),
@@ -95,7 +101,11 @@ export default function SignUpScreen({ navigation }) {
       }, { merge: true });
 
       authorizePinChange(user.uid);
-      navigation.replace('PinSetup');
+      if (!auth.currentUser?.displayName) {
+        navigation.replace('ChooseName');
+      } else {
+        navigation.replace('PinSetup');
+      }
     } catch (error) {
       console.error('Google Sign-In Error:', error);
       

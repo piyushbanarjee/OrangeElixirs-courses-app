@@ -79,3 +79,15 @@ const BANNED_WORDS = ['bitch', 'fuck', 'sex', 'pimp', 'whore', 'bdsm', 'porn', '
 export function isBannedText(value) {
   return typeof value === 'string' && value.toLowerCase().split(/[^a-z]+/).some(word => BANNED_WORDS.includes(word));
 }
+
+export function validateDisplayName(value) {
+  const name = text(value, 'Display name', 60);
+  requireValue(name.length >= 2, 'Display name must contain 2–60 characters.');
+  requireValue(!isBannedText(name), 'Please choose a respectful display name.');
+  const lower = name.toLowerCase();
+  requireValue(
+    !lower.includes('orange elixirs') && !lower.includes('admin') && !lower.includes('moderator'),
+    'This display name is reserved.',
+  );
+  return name;
+}

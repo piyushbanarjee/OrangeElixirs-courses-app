@@ -20,7 +20,7 @@ const seed = {
     },
   ],
   users: [{ id: 'student-1', displayName: 'Aarav Sharma', email: 'aarav@example.com', updatedAt: stamp }, { id: 'student-2', displayName: 'Meera Patel', email: 'meera@example.com', updatedAt: stamp }],
-  reports: [{ id: 'report-1', postId: 'post-1', targetId: 'comment-1', type: 'reply', reportedUsername: 'Aarav Sharma', reportedUserEmail: 'aarav@example.com', content: 'A reply was flagged by a community member.', reason: 'Off-topic and disrespectful', status: 'open', createdAt: stamp }],
+  reports: [{ id: 'report-1', postId: 'post-1', targetId: 'comment-1', type: 'reply', reportedUserUid: 'student-1', reportedUsername: 'Aarav Sharma', reportedUserEmail: 'aarav@example.com', content: 'A reply was flagged by a community member.', reason: 'Off-topic and disrespectful', status: 'open', createdAt: stamp }],
   forum: [{ id: 'post-1', title: 'How do you start building an emergency fund?', preview: 'What is a sensible first step before I begin investing?', username: 'Meera Patel', authorUid: 'student-2', authorEmail: 'meera@example.com', comments: 1, likes: 4, createdAt: stamp }],
   comments: [{ id: 'comment-1', text: 'I started with a small monthly savings goal.', username: 'Aarav Sharma', authorUid: 'student-1', createdAt: stamp }],
   staff: [{ id: 'sample-owner', displayName: 'Workspace owner', email: 'owner@example.com', role: 'owner', active: true }, { id: 'sample-mod', displayName: 'Community moderator', email: 'moderator@example.com', role: 'admin', active: true }], admin_audit: [],

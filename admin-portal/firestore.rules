@@ -13,7 +13,8 @@ service cloud.firestore {
     function googleIdentity(data) {
       return signedIn() && request.auth.token.firebase.sign_in_provider in ['google.com', 'apple.com'] &&
         request.auth.token.email_verified == true &&
-        data.email == request.auth.token.email.lower() && data.uid == request.auth.uid &&
+        (!('email' in data) || data.email == request.auth.token.get('email', '').lower()) &&
+        data.uid == request.auth.uid &&
         data.displayName == request.auth.token.get('name', 'Active Student') &&
         data.photoURL == request.auth.token.get('picture', null);
     }

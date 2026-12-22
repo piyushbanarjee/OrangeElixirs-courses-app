@@ -1,7 +1,7 @@
 import express from 'express';
 import { randomUUID } from 'node:crypto';
 import { applyTesterGrant, testerEmail, testerGrantRef } from './tester-grants.mjs';
-import { AppError, requireValue, id, text, isBannedText } from './domain.mjs';
+import { AppError, requireValue, id, text, isBannedText, validateDisplayName } from './domain.mjs';
 import { createDeletionRequests } from './account-deletion.mjs';
 import { accessState, courseMetadata, hasChapterAccess, normalizeChapters } from './course-access.mjs';
 
@@ -115,6 +115,28 @@ export function createStudentApi({ db, auth, signMedia, chapterCourseId, deletio
   app.post('/account/session', route(async (req, res) => {
     res.json(await deletion.onSignIn(req.identity));
   }));
+  const updateProfileName = route(async (req, res) => {
+    requireValue(!req.reviewGrant, 'Reviewer accounts cannot change profile name.', 403);
+    const displayName = validateDisplayName(req.body.displayName);
+    await auth.updateUser(req.uid, { displayName });
+    const userRef = db.doc(`users/${req.uid}`);
+    const time = now();
+    await db.runTransaction(async tx => {
+      const snap = await tx.get(userRef);
+      const email = req.identity.email ? req.identity.email.toLowerCase() : null;
+      tx.set(userRef, {
+        uid: req.uid,
+        displayName,
+        ...(email ? { email } : {}),
+        photoURL: req.identity.picture ?? null,
+        ...(!snap.exists ? { role: 'user' } : {}),
+        updatedAt: new Date(time).toISOString(),
+      }, { merge: true });
+    });
+    res.json({ ok: true, displayName });
+  });
+  app.post('/account/profile', updateProfileName);
+  app.put('/account/profile', updateProfileName);
   app.get('/catalog', route(async (req, res) => {
     if (req.reviewGrant) return res.json({ items: [], next: null, serverNow: new Date(now()).toISOString() });
     const { docs, next } = await paged('courses', req.query.cursor);

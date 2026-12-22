@@ -2,7 +2,7 @@ import * as Apple from 'expo-apple-authentication';
 import * as Crypto from 'expo-crypto';
 import { GoogleSignin } from '@react-native-google-signin/google-signin';
 import { configureGoogleSignIn } from '../config/google';
-import { GoogleAuthProvider, OAuthProvider, linkWithCredential, reauthenticateWithCredential, updateProfile } from 'firebase/auth';
+import { GoogleAuthProvider, OAuthProvider, linkWithCredential, reauthenticateWithCredential } from 'firebase/auth';
 import { auth } from '../config/firebase';
 
 export async function appleCredential() {
@@ -21,12 +21,6 @@ export async function appleCredential() {
   };
 }
 
-export async function applyAppleDisplayName(user, displayName) {
-  if (!user || !displayName || user.displayName) return;
-  await updateProfile(user, { displayName });
-  await user.getIdToken(true);
-}
-
 async function googleCredential() {
   configureGoogleSignIn();
   await GoogleSignin.signOut().catch(() => {});
@@ -39,10 +33,9 @@ async function googleCredential() {
 export async function linkIdentity(provider) {
   const user = auth.currentUser;
   if (provider === 'apple.com') {
-    const { credential, displayName } = await appleCredential();
+    const { credential } = await appleCredential();
     if (!user || auth.currentUser?.uid !== user.uid) throw new Error('Your account changed. Try again.');
     await linkWithCredential(user, credential);
-    await applyAppleDisplayName(auth.currentUser, displayName);
     return;
   }
   const credential = await googleCredential();

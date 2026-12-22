@@ -7,6 +7,7 @@ import {Ionicons} from '@expo/vector-icons'
 
 import SplashScreen from '../screens/SplashScreen';
 import SignUpScreen from '../screens/SignUpScreen';
+import ChooseNameScreen from '../screens/ChooseNameScreen';
 import HomeScreen from '../screens/HomeScreen';
 import ReviewerSignInScreen from '../screens/ReviewerSignInScreen';
 import ForumComposerScreen from '../screens/ForumComposerScreen';
@@ -79,6 +80,7 @@ export default function AppNavigator(){
             <Stack.Navigator screenOptions={{headerShown:false}}>
                 <Stack.Screen name= "Splash" component={SplashScreen}/>
                 <Stack.Screen name= "SignUp" component={SignUpScreen}/>
+                <Stack.Screen name="ChooseName" component={ChooseNameScreen}/>
                 <Stack.Screen name="ReviewerSignIn" component={ReviewerSignInScreen}
                     options={{ headerShown: true, title: 'Sign-in help' }}/>
                 <Stack.Screen name="ForumComposer" component={ProtectedComposer}

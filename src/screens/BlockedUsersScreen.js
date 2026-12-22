@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { ActivityIndicator, Alert, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { collection, deleteDoc, doc, onSnapshot } from 'firebase/firestore';
 import { auth, db } from '../config/firebase';
+import { disambiguateUsers } from '../domain/userDisplay';
 import { StudioScreen, studioStyles, studio } from '../components/StudioScreen';
 import { colors } from '../theme/colors';
 
@@ -34,6 +35,10 @@ export default function BlockedUsersScreen() {
     ]);
   };
 
+  const formatBlocked = disambiguateUsers(
+    items.map(item => ({ username: item.username || 'Blocked user', authorUid: item.id })),
+  );
+
   return <StudioScreen header>
     <Text accessibilityRole="header" style={studioStyles.heading}>Blocked users</Text>
     <Text style={studioStyles.body}>Blocked members are hidden from your community forum.</Text>
@@ -41,13 +46,16 @@ export default function BlockedUsersScreen() {
       items.length === 0 ? <View style={studioStyles.card}>
         <Text style={studioStyles.body}>You have not blocked anyone.</Text>
       </View> :
-      items.map(item => <View key={item.id} style={styles.row}>
-        <Text style={styles.name}>{item.username || 'Blocked user'}</Text>
-        <TouchableOpacity accessibilityRole="button" accessibilityLabel={`Unblock ${item.username || 'user'}`}
-          style={styles.unblockBtn} onPress={() => unblock(item)}>
-          <Text style={styles.unblockText}>Unblock</Text>
-        </TouchableOpacity>
-      </View>)}
+      items.map(item => {
+        const display = formatBlocked({ username: item.username || 'Blocked user', authorUid: item.id });
+        return <View key={item.id} style={styles.row}>
+          <Text style={styles.name}>{display}</Text>
+          <TouchableOpacity accessibilityRole="button" accessibilityLabel={`Unblock ${display}`}
+            style={styles.unblockBtn} onPress={() => unblock(item)}>
+            <Text style={styles.unblockText}>Unblock</Text>
+          </TouchableOpacity>
+        </View>;
+      })}
   </StudioScreen>;
 }
 

@@ -104,6 +104,7 @@ export function isBannedText(value) {
 export function validateDisplayName(value) {
   const name = text(value, 'Display name', 60);
   requireValue(name.length >= 2, 'Display name must contain 2–60 characters.');
+  requireValue(!/[#@]/.test(name), 'Display name cannot contain # or @.');
   requireValue(!isBannedText(name), 'Please choose a respectful display name.');
   requireValue(!isReservedDisplayName(name), 'This display name is reserved.');
   return name;

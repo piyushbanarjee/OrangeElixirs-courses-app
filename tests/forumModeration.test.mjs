@@ -42,6 +42,9 @@ test('display name validation allows Padmini Rao, rejects evasions, and stays sy
     'Adm1n',
     'Forum Moderator',
     'Mod erator',
+    'Rahul #a1b2',
+    'Rahul @admin',
+    'Rahul @student',
     'Bad fuck name',
   ];
   for (const candidate of rejected) {

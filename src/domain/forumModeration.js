@@ -30,6 +30,9 @@ export function validateDisplayName(value) {
   if (name.length < 2 || name.length > 60) {
     return { valid: false, error: 'Name must be between 2 and 60 characters.' };
   }
+  if (/[#@]/.test(name)) {
+    return { valid: false, error: 'Name cannot contain # or @.' };
+  }
   if (isBanned(name)) {
     return { valid: false, error: 'Please choose a respectful display name.' };
   }

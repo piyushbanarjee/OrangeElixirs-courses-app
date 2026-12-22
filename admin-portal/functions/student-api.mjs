@@ -149,21 +149,16 @@ export function createStudentApi({ db, auth, signMedia, chapterCourseId, deletio
     const displayName = validateDisplayName(req.body.displayName);
     const userRef = db.doc(`users/${req.uid}`);
     const time = now();
-    const checkCooldown = existing => {
+    const tag = await db.runTransaction(async tx => {
+      const snap = await tx.get(userRef);
+      const existing = snap.exists ? snap.data() : null;
       const last = existing?.nameChangedAt;
       const lastMs = typeof last === 'number' ? last : (typeof last === 'string' ? Date.parse(last) : NaN);
       if (Number.isFinite(lastMs) && time - lastMs < NAME_COOLDOWN_MS) {
         const retryAt = new Date(lastMs + NAME_COOLDOWN_MS).toISOString().replace('T', ' ').slice(0, 16);
         throw new AppError(429, `You can change your display name once per day. Try again after ${retryAt} UTC.`);
       }
-    };
-    const initialSnap = await userRef.get();
-    checkCooldown(initialSnap.data());
-    await auth.updateUser(req.uid, { displayName });
-    const tag = await db.runTransaction(async tx => {
-      const snap = await tx.get(userRef);
-      const existing = snap.exists ? snap.data() : null;
-      checkCooldown(existing);
+      const isFirstSet = !existing?.displayName || existing.displayName === 'Active Student';
       const email = req.identity.email ? req.identity.email.toLowerCase() : null;
       const userTag = existing?.tag || userTagForUid(req.uid);
       tx.set(userRef, {
@@ -173,10 +168,13 @@ export function createStudentApi({ db, auth, signMedia, chapterCourseId, deletio
         ...(email ? { email } : {}),
         photoURL: req.identity.picture ?? existing?.photoURL ?? null,
         ...(!snap.exists ? { role: 'user' } : {}),
-        nameChangedAt: new Date(time).toISOString(),
+        ...(isFirstSet ? {} : { nameChangedAt: new Date(time).toISOString() }),
         updatedAt: new Date(time).toISOString(),
       }, { merge: true });
       return userTag;
+    });
+    await auth.updateUser(req.uid, { displayName }).catch(e => {
+      logger.warn?.('Failed to sync displayName to Firebase Auth', { uid: req.uid, error: e?.message || e });
     });
     res.json({ ok: true, displayName, tag });
   });

@@ -295,6 +295,8 @@ describe('Student learning service', { skip: !process.env.FIRESTORE_EMULATOR_HOS
     await request(profileApp).post('/account/profile').set('Authorization', 'Bearer alice').send({ displayName: '0range Elixirs' }).expect(400);
     await request(profileApp).post('/account/profile').set('Authorization', 'Bearer alice').send({ displayName: 'Adm1n' }).expect(400);
     await request(profileApp).post('/account/profile').set('Authorization', 'Bearer alice').send({ displayName: 'Mod erator' }).expect(400);
+    await request(profileApp).post('/account/profile').set('Authorization', 'Bearer alice').send({ displayName: 'Rahul #a1b2' }).expect(400);
+    await request(profileApp).post('/account/profile').set('Authorization', 'Bearer alice').send({ displayName: 'Rahul @admin' }).expect(400);
     await request(profileApp).post('/account/profile').set('Authorization', 'Bearer alice').send({ displayName: 'Rahul fuck' }).expect(400);
 
     const sessionRes = await request(profileApp).post('/account/session')
@@ -308,24 +310,49 @@ describe('Student learning service', { skip: !process.env.FIRESTORE_EMULATOR_HOS
     assert.equal(bypassDoc.tag, sessionRes.body.tag);
     assert.equal(bypassDoc.role, 'user');
 
+    // First set from Active Student should not trigger the 1-day cooldown on the immediate next edit.
+    const firstFromActive = await request(profileApp).post('/account/profile')
+      .set('Authorization', 'Bearer bypass')
+      .send({ displayName: 'Meera Patl' })
+      .expect(200);
+    assert.equal(firstFromActive.body.displayName, 'Meera Patl');
+    assert.equal((await db.doc('users/bypass').get()).data().nameChangedAt, undefined);
+    await request(profileApp).post('/account/profile')
+      .set('Authorization', 'Bearer bypass')
+      .send({ displayName: 'Meera Patel' })
+      .expect(200);
+    assert.ok((await db.doc('users/bypass').get()).data().nameChangedAt);
+    await request(profileApp).post('/account/profile')
+      .set('Authorization', 'Bearer bypass')
+      .send({ displayName: 'Meera Third' })
+      .expect(429);
+
     const ok = await request(profileApp).post('/account/profile')
+      .set('Authorization', 'Bearer noemail')
+      .send({ displayName: '  Padmini Roa  ' })
+      .expect(200);
+    assert.equal(ok.body.displayName, 'Padmini Roa');
+    assert.match(ok.body.tag, /^[a-z0-9]{4}$/);
+    const savedInitial = (await db.doc('users/noemail').get()).data();
+    assert.equal(savedInitial.displayName, 'Padmini Roa');
+    assert.equal(savedInitial.tag, ok.body.tag);
+    assert.equal(savedInitial.role, 'user');
+    assert.equal(savedInitial.email, undefined);
+    assert.equal(savedInitial.nameChangedAt, undefined);
+
+    const typoFix = await request(profileApp).post('/account/profile')
       .set('Authorization', 'Bearer noemail')
       .send({ displayName: '  Padmini Rao  ' })
       .expect(200);
-    assert.equal(ok.body.displayName, 'Padmini Rao');
-    assert.match(ok.body.tag, /^[a-z0-9]{4}$/);
-    assert.deepEqual(authUpdates, [{ uid: 'noemail', displayName: 'Padmini Rao' }]);
-    const saved = (await db.doc('users/noemail').get()).data();
-    assert.equal(saved.displayName, 'Padmini Rao');
-    assert.equal(saved.tag, ok.body.tag);
-    assert.equal(saved.role, 'user');
-    assert.equal(saved.email, undefined);
+    assert.equal(typoFix.body.displayName, 'Padmini Rao');
+    const authCountBeforeCooldown = authUpdates.length;
 
     const cooldown = await request(profileApp).post('/account/profile')
       .set('Authorization', 'Bearer noemail')
       .send({ displayName: 'Rahul Sharma' })
       .expect(429);
     assert.match(cooldown.body.error, /once per day/i);
+    assert.equal(authUpdates.length, authCountBeforeCooldown);
 
     clock += 86400000;
     const renamed = await request(profileApp).post('/account/profile')
@@ -334,6 +361,7 @@ describe('Student learning service', { skip: !process.env.FIRESTORE_EMULATOR_HOS
       .expect(200);
     assert.equal(renamed.body.displayName, 'Rahul Sharma');
     assert.equal(renamed.body.tag, ok.body.tag);
+    assert.equal(authUpdates.at(-1).displayName, 'Rahul Sharma');
   });
 
   test('forum bypass usernames are scrubbed and forum search enforces min length, read cap of 100, and rate limit', async () => {

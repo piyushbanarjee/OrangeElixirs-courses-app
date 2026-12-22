@@ -7,7 +7,7 @@
     "android": "expo run:android",
     "ios": "expo run:ios",
     "web": "expo start --web",
-    "test": "node --test tests/pin.test.mjs tests/forumModeration.test.mjs admin-portal/tests/*.test.mjs admin-portal/functions/tests/domain.test.mjs tests/learning.test.mjs admin-portal/functions/tests/course-access.test.mjs admin-portal/functions/tests/purchase-webhook.test.mjs admin-portal/functions/tests/chapter-storage.test.mjs",
+    "test": "node --test tests/pin.test.mjs tests/accountValidation.test.mjs admin-portal/tests/*.test.mjs admin-portal/functions/tests/domain.test.mjs tests/learning.test.mjs admin-portal/functions/tests/course-access.test.mjs admin-portal/functions/tests/purchase-webhook.test.mjs admin-portal/functions/tests/chapter-storage.test.mjs",
     "test:security": "firebase --config admin-portal/firebase.json emulators:exec --only firestore --project demo-orangeelixers \"node --test --test-concurrency=1 tests/firestore.rules.test.mjs admin-portal/functions/tests/api.test.mjs admin-portal/functions/tests/student-api.test.mjs\"",
     "admin:dev": "npm --prefix admin-portal run dev",
     "admin:build": "npm --prefix admin-portal run build",

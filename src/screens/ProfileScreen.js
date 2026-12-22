@@ -6,7 +6,7 @@ import { StudioScreen, studioStyles } from '../components/StudioScreen';
 import { colors } from '../theme/colors';
 import { useCourse } from '../hooks/useCourse';
 import { remainingAccess } from '../domain/learning.mjs';
-import { validateDisplayName } from '../domain/forumModeration';
+import { validateDisplayName } from '../domain/accountValidation';
 import { studentApi } from '../services/studentApi';
 
 export default function ProfileScreen({ navigation }) {

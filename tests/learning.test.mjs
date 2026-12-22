@@ -35,11 +35,8 @@ test('offline PDF cache key invalidates on version change and enforces offline a
   assert.equal(isCachedEntryValid({ ...entry, accessExpiresAt: '2026-11-30T00:00:00Z' }, now), false);
   assert.equal(isCachedEntryValid({ fileUri: 'file:///cache/free.pdf', isFree: true, accessExpiresAt: null }, now), true);
 });
-test('notification targets and app deep links route to forum threads and course chapters', () => {
-  assert.deepEqual(resolveNotificationTarget({ postId: 'p1', commentId: 'c2' }), {
-    name: 'Main',
-    params: { screen: 'Forum', params: { postId: 'p1', commentId: 'c2' } },
-  });
+test('notification targets and app deep links route to course chapters and notifications without throwing on malformed URLs', () => {
+  assert.equal(resolveNotificationTarget({ postId: 'p1', commentId: 'c2' }), null);
   assert.deepEqual(resolveNotificationTarget({ courseId: 'c1', moduleId: 'm3' }), {
     name: 'CourseDetails',
     params: { courseId: 'c1', initialModuleId: 'm3' },
@@ -48,10 +45,8 @@ test('notification targets and app deep links route to forum threads and course 
     name: 'CourseDetails',
     params: { courseId: 'c1', initialModuleId: 'm3' },
   });
-  assert.deepEqual(parseAppDeepLink('orangeelixirs://forum/post-9?commentId=c4'), {
-    name: 'Main',
-    params: { screen: 'Forum', params: { postId: 'post-9', commentId: 'c4' } },
-  });
+  assert.equal(parseAppDeepLink('orangeelixirs://forum/post-9?commentId=c4'), null);
+  assert.equal(parseAppDeepLink('orangeelixirs://courses/%ZZ/chapters/m1'), null);
   assert.deepEqual(parseAppDeepLink('orangeelixirs://notifications'), { name: 'Notifications' });
   assert.equal(parseAppDeepLink('javascript:alert(1)'), null);
 });

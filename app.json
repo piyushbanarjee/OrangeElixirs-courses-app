@@ -54,6 +54,7 @@
         "backgroundColor": "#ffffff"
       },
       "edgeToEdgeEnabled": true,
+      "allowBackup": false,
       "package": "com.orangeelixirs.app",
       "googleServicesFile": "./google-services.json"
     },

@@ -3,9 +3,12 @@ service cloud.firestore {
   match /databases/{database}/documents {
     function signedIn() {
       return request.auth != null &&
+        request.auth.token.email_verified == true &&
         !exists(/databases/$(database)/documents/account_deletions/$(request.auth.uid)) &&
-        (request.auth.token.firebase.sign_in_provider != 'password' ||
-          (request.auth.token.get('course_reviewer', false) == true &&
+        (request.auth.token.firebase.sign_in_provider in ['google.com', 'apple.com'] ||
+          (request.auth.token.firebase.sign_in_provider == 'password' &&
+            'course_reviewer' in request.auth.token &&
+            request.auth.token.course_reviewer == true &&
             exists(/databases/$(database)/documents/review_access/$(request.auth.uid)) &&
             get(/databases/$(database)/documents/review_access/$(request.auth.uid)).data.expiresAtMs > request.time.toMillis()));
     }
@@ -19,13 +22,6 @@ service cloud.firestore {
     match /users/{uid} {
       allow read: if self(uid);
       allow write: if false;
-      match /blocked_users/{targetUid} {
-        allow read, delete: if self(uid);
-        allow create, update: if self(uid) && targetUid != uid &&
-          request.resource.data.keys().hasOnly(['blocked', 'username', 'tag']) && request.resource.data.blocked == true &&
-          (!('username' in request.resource.data) || (request.resource.data.username is string && request.resource.data.username.size() <= 160)) &&
-          (!('tag' in request.resource.data) || (request.resource.data.tag is string && request.resource.data.tag.size() <= 16));
-      }
       match /user_progress/{courseId} {
         allow read: if self(uid);
         allow write: if false;
@@ -38,22 +34,5 @@ service cloud.firestore {
       match /enrollments/{courseId} { allow read: if self(uid); }
     }
     match /courses/{courseId} { allow read, write: if false; }
-    match /reports/{reportId} { allow read, write: if false; }
-    match /forum_posts/{postId} {
-      allow read: if signedIn();
-      allow write: if false;
-      match /likes/{likeUid} {
-        allow read: if self(likeUid);
-        allow write: if false;
-      }
-      match /comments/{commentId} {
-        allow read: if signedIn();
-        allow write: if false;
-        match /likes/{likeUid} {
-          allow read: if self(likeUid);
-          allow write: if false;
-        }
-      }
-    }
   }
 }

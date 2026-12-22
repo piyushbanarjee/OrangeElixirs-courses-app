@@ -48,7 +48,7 @@ export default function NotificationsScreen({ navigation }) {
           data={items}
           keyExtractor={item => item.id}
           contentContainerStyle={styles.list}
-          ListEmptyComponent={<Text style={styles.empty}>Replies and community updates will appear here.</Text>}
+          ListEmptyComponent={<Text style={styles.empty}>Course and account updates will appear here.</Text>}
           renderItem={({ item }) => (
             <TouchableOpacity onPress={() => open(item)} style={[styles.card, !item.read && styles.unread]}>
               <Text style={[styles.message, !item.read && styles.bold]}>{item.message}</Text>

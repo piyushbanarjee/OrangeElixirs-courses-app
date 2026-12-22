@@ -52,7 +52,7 @@ test('verified pass is idempotent, stacks, gates sandbox by tester allowlist, an
   const now = Date.parse('2026-12-01T00:00:00Z');
   const db = createMockDb([['courses/course', { title: 'Sample' }]]);
   const { records } = db;
-  const webhook = createPurchaseWebhook({ db, secret: 'example', courseId: 'course', products: { APP_STORE: 'pass' }, now: () => now });
+  const webhook = createPurchaseWebhook({ db, secret: 'example', courseId: 'course', products: { APP_STORE: 'pass', PLAY_STORE: 'play_pass' }, now: () => now });
   const event = { type: 'NON_RENEWING_PURCHASE', store: 'APP_STORE', product_id: 'pass',
     transaction_id: 'purchase-1', app_user_id: 'student', environment: 'PRODUCTION', purchased_at_ms: now };
   const send = (updated = {}, authorization = 'Bearer example') => webhook({
@@ -61,19 +61,35 @@ test('verified pass is idempotent, stacks, gates sandbox by tester allowlist, an
   const path = 'users/student/enrollments/course';
 
   assert.equal(await send({}, 'wrong'), 401);
-  assert.equal(await send({ environment: 'SANDBOX' }), 204);
-  assert.equal(records.has(path), false);
+
+  // Unlisted Play Store sandbox stays denied without sandbox_testers allowlist.
+  assert.equal(await send({ environment: 'SANDBOX', store: 'PLAY_STORE', product_id: 'play_pass', app_user_id: 'unlisted-play', transaction_id: 'play-sbx' }), 204);
+  assert.equal(records.has('users/unlisted-play/enrollments/course'), false);
+
+  // B3: Unlisted App Store sandbox gets a 24-hour SANDBOX review window.
+  assert.equal(await send({ environment: 'SANDBOX', app_user_id: 'apple-review', transaction_id: 'apple-sbx' }), 204);
+  assert.equal(records.get('users/apple-review/enrollments/course').status, 'active');
+  assert.equal(records.get('users/apple-review/enrollments/course').environment, 'SANDBOX');
+  assert.equal(records.get('users/apple-review/enrollments/course').expiresAt, '2026-12-02T00:00:00.000Z');
+  assert.equal(records.get('users/apple-review/enrollments/course').pricePaise, null);
 
   records.set('sandbox_testers/reviewer', { allowed: true });
   assert.equal(await send({ environment: 'SANDBOX', app_user_id: 'reviewer', transaction_id: 'sbx-1' }), 204);
   assert.equal(records.get('users/reviewer/enrollments/course').status, 'active');
 
-  assert.equal(await send(), 204);
+  assert.equal(await send({ id: 'evt-p1' }), 204);
   assert.equal(records.get(path).expiresAt, '2026-12-31T00:00:00.000Z');
-  assert.equal(await send(), 204);
-  assert.equal(await send({ type: 'CANCELLATION' }), 204);
+  assert.ok(records.has('processed_events/rc_evt-p1'));
+  // Duplicate event.id is ignored idempotently even if transaction fields vary.
+  assert.equal(await send({ id: 'evt-p1', type: 'CANCELLATION' }), 204);
+  assert.equal(records.get(path).status, 'active');
+
+  assert.equal(await send({ id: 'evt-p1-cancel', type: 'CANCELLATION' }), 204);
   assert.equal(records.get(path).status, 'refunded');
-  assert.equal(await send(), 204);
+  assert.equal(await send({ id: 'evt-p1-redeliver-nonrenew' }), 204);
+  assert.equal(records.get(path).status, 'refunded');
+  // H4: Redelivered INITIAL_PURCHASE with a new event ID never resurrects a refunded receipt.
+  assert.equal(await send({ id: 'evt-p1-redeliver-initial', type: 'INITIAL_PURCHASE', expiration_at_ms: now + 90 * 86400000 }), 204);
   assert.equal(records.get(path).status, 'refunded');
 
   records.set('courses/course', { title: 'Sample', accessDays: 45, accessTerms: [
@@ -92,6 +108,13 @@ test('verified pass is idempotent, stacks, gates sandbox by tester allowlist, an
   assert.equal(await send({ type: 'CANCELLATION', transaction_id: 'purchase-3' }), 204);
   assert.equal(records.get(path).status, 'active');
   assert.equal(records.get(path).expiresAt, '2026-12-31T00:00:00.000Z');
+
+  // H3: Anonymous RevenueCat IDs in TRANSFER events return 204 instead of 400.
+  assert.equal(await send({
+    type: 'TRANSFER',
+    transferred_from: ['$RCAnonymousID:abc123'],
+    transferred_to: ['dest'],
+  }), 204);
 
   const p2Id = createHash('sha256').update('PRODUCTION:APP_STORE:purchase-2').digest('hex');
   assert.equal(records.get('users/student/purchases/' + p2Id).status, 'completed');

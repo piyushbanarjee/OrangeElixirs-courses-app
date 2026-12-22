@@ -1,13 +1,12 @@
 import express from 'express';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { applyTesterGrant, testerEmail, testerGrantRef } from './tester-grants.mjs';
-import { AppError, requireValue, id, text, isBannedText, validateDisplayName, userTagForUid } from './domain.mjs';
+import { AppError, requireValue, id, validateDisplayName, userTagForUid } from './domain.mjs';
 import { createDeletionRequests } from './account-deletion.mjs';
-import { accessState, courseMetadata, hasChapterAccess, mediaVersionForChapter, normalizeChapters } from './course-access.mjs';
+import { courseMetadata, hasChapterAccess, mediaVersionForChapter, normalizeChapters } from './course-access.mjs';
 
-const RATE_WINDOW_MS = 10 * 60000;
+const DAY_MS = 86400000;
 const NAME_COOLDOWN_MS = 24 * 60 * 60 * 1000;
-const RATE_LIMITS = { post: 5, comment: 20, report: 10, search: 30, like: 60 };
 
 const safeName = n => {
   try {
@@ -16,6 +15,14 @@ const safeName = n => {
     return 'Active Student';
   }
 };
+
+function mapRevenueCatStore(value) {
+  const raw = String(value || '').toUpperCase();
+  if (raw === 'APP_STORE' || raw === 'MAC_APP_STORE') return 'APP_STORE';
+  if (raw === 'PLAY_STORE') return 'PLAY_STORE';
+  if (raw === 'TEST_STORE') return 'TEST_STORE';
+  return raw || 'APP_STORE';
+}
 
 export function createStudentApi({
   db,
@@ -26,9 +33,26 @@ export function createStudentApi({
   appleTokens,
   appCheck = null,
   enforceAppCheck = false,
+  revenueCatApiKey = '',
+  revenueCatEntitlementId = '',
+  storeProducts = {},
+  fetchRevenueCatSubscriber = null,
   now = Date.now,
   logger = console,
 }) {
+  const resolveApiKey = () => (typeof revenueCatApiKey === 'function' ? revenueCatApiKey() : revenueCatApiKey);
+  const resolveEntitlementId = () => (typeof revenueCatEntitlementId === 'function' ? revenueCatEntitlementId() : revenueCatEntitlementId);
+  const resolveProducts = () => (typeof storeProducts === 'function' ? storeProducts() : storeProducts) || {};
+  const loadRevenueCatSubscriber = fetchRevenueCatSubscriber || (async (targetUid) => {
+    const apiKey = resolveApiKey();
+    if (!apiKey) return null;
+    const response = await fetch(`https://api.revenuecat.com/v1/subscribers/${encodeURIComponent(targetUid)}`, {
+      headers: { Authorization: `Bearer ${apiKey}`, Accept: 'application/json' },
+    });
+    if (response.status === 404) return { subscriber: null };
+    if (!response.ok) throw new AppError(502, 'Could not verify purchases with the store. Please try again.');
+    return response.json();
+  });
   const app = express();
   app.disable('x-powered-by');
   app.use((req, res, next) => { res.set('Cache-Control', 'no-store'); res.set('X-Content-Type-Options', 'nosniff'); next(); });
@@ -62,35 +86,6 @@ export function createStudentApi({
   app.use(express.json({ limit: '16kb' }));
   const route = fn => (req, res, next) => Promise.resolve(fn(req, res)).catch(next);
   const enrollmentRef = (uid, courseId) => db.doc(`users/${uid}/enrollments/${courseId}`);
-
-  const readForumParticipant = async (tx, uid, time, limitKind) => {
-    requireValue(Boolean(uid), 'Forum access is unavailable.', 403);
-    const userRef = db.doc(`users/${uid}`);
-    const limitRef = limitKind ? db.doc(`rate_limits/${uid}`) : null;
-    const [userSnap, limitSnap] = limitRef ? await tx.getAll(userRef, limitRef) : [await tx.get(userRef), null];
-    requireValue(userSnap.exists, 'Complete sign-in before using the forum.', 403);
-    const profile = userSnap.data();
-    requireValue(profile.isBlockedIndefinitely !== true &&
-      (!profile.blockedUntil || profile.blockedUntil <= time),
-    'Your forum participation is currently restricted.', 403);
-    let commitLimit = () => {};
-    if (limitKind) {
-      const current = limitSnap.data() || {};
-      const bucket = current[limitKind] || { windowStart: time, count: 0 };
-      const freshWindow = !Number.isFinite(bucket.windowStart) || time - bucket.windowStart >= RATE_WINDOW_MS;
-      const nextCount = freshWindow ? 1 : bucket.count + 1;
-      requireValue(nextCount <= RATE_LIMITS[limitKind], 'You are posting too quickly. Please wait a few minutes.', 429);
-      commitLimit = () => tx.set(limitRef, {
-        [limitKind]: { windowStart: freshWindow ? time : bucket.windowStart, count: nextCount },
-      }, { merge: true });
-    }
-    return { profile, tag: profile.tag || userTagForUid(uid), commitLimit };
-  };
-
-  const isAuthor = (data, identity) =>
-    data.authorUid === identity.uid ||
-    (!data.authorUid && data.authorEmail && identity.email &&
-      data.authorEmail.toLowerCase() === identity.email.toLowerCase());
 
   const loadCourse = async (uid, courseId, grant, email) => {
     requireValue(!chapterCourseId || courseId === chapterCourseId, 'This course is unavailable.', 404);
@@ -167,56 +162,43 @@ export function createStudentApi({
       uid: req.uid,
       displayName: data?.displayName ? safeName(data.displayName) : safeName(req.identity.name),
       tag: data?.tag || userTagForUid(req.uid),
-      termsAcceptedAt: data?.termsAcceptedAt || null,
     });
   }));
   const updateProfileName = route(async (req, res) => {
     requireValue(!req.reviewGrant, 'Reviewer accounts cannot change profile name.', 403);
-    const hasName = req.body.displayName !== undefined;
-    const acceptTerms = req.body.acceptTerms === true;
-    requireValue(hasName || acceptTerms, 'Specify profile updates.');
-    const displayName = hasName ? validateDisplayName(req.body.displayName) : null;
+    const displayName = validateDisplayName(req.body.displayName);
     const userRef = db.doc(`users/${req.uid}`);
     const time = now();
     const result = await db.runTransaction(async tx => {
       const snap = await tx.get(userRef);
       const existing = snap.exists ? snap.data() : null;
-      if (hasName) {
-        const last = existing?.nameChangedAt;
-        const lastMs = typeof last === 'number' ? last : (typeof last === 'string' ? Date.parse(last) : NaN);
-        if (Number.isFinite(lastMs) && time - lastMs < NAME_COOLDOWN_MS) {
-          const retryAt = new Date(lastMs + NAME_COOLDOWN_MS).toISOString().replace('T', ' ').slice(0, 16);
-          throw new AppError(429, `You can change your display name once per day. Try again after ${retryAt} UTC.`);
-        }
+      const last = existing?.nameChangedAt;
+      const lastMs = typeof last === 'number' ? last : (typeof last === 'string' ? Date.parse(last) : NaN);
+      if (Number.isFinite(lastMs) && time - lastMs < NAME_COOLDOWN_MS) {
+        const retryAt = new Date(lastMs + NAME_COOLDOWN_MS).toISOString().replace('T', ' ').slice(0, 16);
+        throw new AppError(429, `You can change your display name once per day. Try again after ${retryAt} UTC.`);
       }
       const isFirstSet = !existing?.displayName || existing.displayName === 'Active Student';
       const email = req.identity.email ? req.identity.email.toLowerCase() : null;
       const userTag = existing?.tag || userTagForUid(req.uid);
-      const termsAcceptedAt = acceptTerms
-        ? (existing?.termsAcceptedAt || new Date(time).toISOString())
-        : (existing?.termsAcceptedAt || null);
       tx.set(userRef, {
         uid: req.uid,
-        ...(hasName ? { displayName } : !snap.exists ? { displayName: safeName(req.identity.name) } : {}),
+        displayName,
         tag: userTag,
         ...(email ? { email } : {}),
         photoURL: req.identity.picture ?? existing?.photoURL ?? null,
         ...(!snap.exists ? { role: 'user' } : {}),
-        ...(hasName && !isFirstSet ? { nameChangedAt: new Date(time).toISOString() } : {}),
-        ...(termsAcceptedAt ? { termsAcceptedAt } : {}),
+        ...(!isFirstSet ? { nameChangedAt: new Date(time).toISOString() } : {}),
         updatedAt: new Date(time).toISOString(),
       }, { merge: true });
       return {
         tag: userTag,
-        displayName: hasName ? displayName : (existing?.displayName ? safeName(existing.displayName) : safeName(req.identity.name)),
-        termsAcceptedAt,
+        displayName,
       };
     });
-    if (hasName) {
-      await auth.updateUser(req.uid, { displayName }).catch(e => {
-        logger.warn?.('Failed to sync displayName to Firebase Auth', { uid: req.uid, error: e?.message || e });
-      });
-    }
+    await auth.updateUser(req.uid, { displayName }).catch(e => {
+      logger.warn?.('Failed to sync displayName to Firebase Auth', { uid: req.uid, error: e?.message || e });
+    });
     res.json({ ok: true, ...result });
   });
   app.post('/account/profile', updateProfileName);
@@ -279,7 +261,7 @@ export function createStudentApi({
     res.json({
       videoUrl: video?.url || null,
       pdfUrl: pdf?.url || null,
-      mediaVersion: kind === 'pdf' ? mediaVersionForChapter(module.pdfUrl, course.updatedAt) : null,
+      mediaVersion: kind === 'pdf' ? mediaVersionForChapter(module.pdfUrl) : null,
       isFree: Boolean(module.isFree),
       accessExpiresAt: enrollment?.expiresAt || null,
       validUntil: new Date(validUntil).toISOString(),
@@ -319,250 +301,118 @@ export function createStudentApi({
     }), next, serverNow: new Date(now()).toISOString() });
   }));
 
-  app.get('/forum/posts', route(async (req, res) => {
-    const hasQuery = typeof req.query.q === 'string';
-    const q = hasQuery ? req.query.q.trim().toLowerCase() : '';
-    if (hasQuery && q.length < 3) return res.json({ items: [] });
-    if (q) {
-      const time = now();
-      const limitRef = db.doc(`rate_limits/${req.uid}`);
-      await db.runTransaction(async tx => {
-        const limitSnap = await tx.get(limitRef);
-        const current = limitSnap.data() || {};
-        const bucket = current.search || { windowStart: time, count: 0 };
-        const freshWindow = !Number.isFinite(bucket.windowStart) || time - bucket.windowStart >= RATE_WINDOW_MS;
-        const nextCount = freshWindow ? 1 : bucket.count + 1;
-        requireValue(nextCount <= RATE_LIMITS.search, 'Too many searches. Please wait a few minutes.', 429);
-        tx.set(limitRef, {
-          search: { windowStart: freshWindow ? time : bucket.windowStart, count: nextCount },
-        }, { merge: true });
-      });
+  app.post('/purchases/sync', route(async (req, res) => {
+    requireValue(!req.reviewGrant, 'Purchases are unavailable for reviewer accounts.', 403);
+    const targetCourseId = chapterCourseId || (typeof req.body?.courseId === 'string' ? id(req.body.courseId) : '');
+    requireValue(targetCourseId, 'Course is not configured for store purchases.', 400);
+
+    const time = now();
+    const payload = await loadRevenueCatSubscriber(req.uid);
+    const subscriber = payload?.subscriber || null;
+    const configuredProducts = Object.values(resolveProducts()).filter(Boolean);
+    const targetEntitlement = resolveEntitlementId();
+
+    if (subscriber) {
+      const entitlements = subscriber.entitlements || {};
+      const subscriptions = subscriber.subscriptions || {};
+      const nonSubscriptions = subscriber.non_subscriptions || {};
+      const candidateEntries = Object.entries(entitlements)
+        .filter(([key, entry]) => {
+          if (!entry || typeof entry !== 'object') return false;
+          if (targetEntitlement && key !== targetEntitlement) return false;
+          const expMs = entry.expires_date ? Date.parse(entry.expires_date) : Infinity;
+          if (!Number.isFinite(expMs) || expMs <= time) return false;
+          if (configuredProducts.length > 0 && !configuredProducts.includes(entry.product_identifier)) return false;
+          return true;
+        })
+        .sort(([, a], [, b]) => {
+          const aExp = a.expires_date ? Date.parse(a.expires_date) : Number.MAX_SAFE_INTEGER;
+          const bExp = b.expires_date ? Date.parse(b.expires_date) : Number.MAX_SAFE_INTEGER;
+          return bExp - aExp;
+        });
+
+      const activeEntry = candidateEntries[0]?.[1] || null;
+      if (activeEntry) {
+        const productId = activeEntry.product_identifier;
+        const sub = subscriptions[productId] || (Array.isArray(nonSubscriptions[productId]) ? nonSubscriptions[productId].at(-1) : null) || {};
+        const store = mapRevenueCatStore(sub.store);
+        const environment = sub.is_sandbox === true ? 'SANDBOX' : 'PRODUCTION';
+        if (!(store === 'TEST_STORE' && environment !== 'SANDBOX')) {
+          const purchaseTime = Date.parse(activeEntry.purchase_date || sub.purchase_date) || time;
+          const transactionId = String(sub.store_transaction_id || sub.original_transaction_id || `${productId}:${activeEntry.purchase_date || purchaseTime}`);
+          const purchaseId = createHash('sha256').update([environment, store, transactionId].join(':')).digest('hex');
+          const receiptRef = db.doc(`store_transactions/${purchaseId}`);
+          const historyRef = db.doc(`users/${req.uid}/purchases/${purchaseId}`);
+          const accessRef = enrollmentRef(req.uid, targetCourseId);
+          const courseRef = db.doc(`courses/${targetCourseId}`);
+          const testerRef = db.doc(`sandbox_testers/${req.uid}`);
+
+          await db.runTransaction(async tx => {
+            const [receiptSnap, enrollmentSnap, courseSnap, testerSnap] = await tx.getAll(receiptRef, accessRef, courseRef, testerRef);
+            if (!courseSnap.exists) throw new AppError(404, 'Course not found.');
+            const unlistedAppStoreSandbox = environment === 'SANDBOX' && !testerSnap.exists && store === 'APP_STORE';
+            if (environment === 'SANDBOX' && !testerSnap.exists && !unlistedAppStoreSandbox) return;
+            if (receiptSnap.exists && (receiptSnap.data().uid !== req.uid || receiptSnap.data().status === 'refunded')) return;
+
+            const accessDays = unlistedAppStoreSandbox ? 1 : (courseSnap.data().accessDays || 30);
+            const explicitExpiryMs = activeEntry.expires_date ? Date.parse(activeEntry.expires_date) : NaN;
+            const expiryMs = unlistedAppStoreSandbox
+              ? purchaseTime + DAY_MS
+              : (Number.isFinite(explicitExpiryMs) && explicitExpiryMs > purchaseTime
+                ? explicitExpiryMs
+                : purchaseTime + accessDays * DAY_MS);
+            if (expiryMs <= time) return;
+
+            const purchasedAt = new Date(purchaseTime).toISOString();
+            const expiresAt = new Date(expiryMs).toISOString();
+            const record = {
+              courseId: targetCourseId,
+              courseTitle: courseSnap.data().title,
+              purchasedAt,
+              expiresAt,
+              accessDays,
+              source: store,
+              status: 'completed',
+              environment,
+              explicitExpiry: unlistedAppStoreSandbox || (Number.isFinite(explicitExpiryMs) && explicitExpiryMs > purchaseTime),
+              pricePaise: null,
+              currency: null,
+            };
+            const txSummary = {
+              uid: req.uid,
+              courseId: targetCourseId,
+              source: store,
+              type: 'SYNC',
+              environment,
+              pricePaise: null,
+              currency: null,
+              status: 'completed',
+              updatedAt: new Date(time).toISOString(),
+            };
+            if (!receiptSnap.exists) {
+              tx.create(receiptRef, { ...txSummary, createdAt: txSummary.updatedAt });
+              tx.create(historyRef, record);
+            } else {
+              tx.set(receiptRef, txSummary, { merge: true });
+              tx.set(historyRef, record, { merge: true });
+            }
+            const existing = enrollmentSnap.data();
+            if (existing?.status !== 'active' || (Date.parse(existing.expiresAt) || 0) < expiryMs) {
+              tx.set(accessRef, { ...record, purchaseId, status: 'active', billingIssue: false, autoRenew: true });
+            }
+          });
+        }
+      }
     }
-    const snapshot = await db.collection('forum_posts').orderBy('createdAt', 'desc').limit(q ? 100 : 20).get();
-    const items = snapshot.docs
-      .map(d => {
-        const data = d.data();
-        const official = data.official === true;
-        return {
-          id: d.id,
-          ...data,
-          username: official ? 'Orange Elixirs' : safeName(data.username),
-          authorTag: official ? null : (data.authorTag || (data.authorUid ? userTagForUid(data.authorUid) : null)),
-        };
-      })
-      .filter(p => p.deleted !== true && p.hidden !== true && (!q || `${p.title || ''} ${p.username || ''}`.toLowerCase().includes(q)))
-      .slice(0, 50);
-    res.json({ items });
-  }));
 
-  app.post('/forum/posts', route(async (req, res) => {
-    requireValue(!req.reviewGrant, 'Forum posting is unavailable for reviewer accounts.', 403);
-    const title = text(req.body.title, 'Title', 160);
-    const body = text(req.body.body, 'Message', 6000);
-    requireValue(!isBannedText(title + ' ' + body), 'Please revise the language in your post before submitting.');
-    const ref = db.collection('forum_posts').doc();
-    const time = now();
-    await db.runTransaction(async tx => {
-      const { profile, tag, commitLimit } = await readForumParticipant(tx, req.uid, time, 'post');
-      commitLimit();
-      if (req.body.termsAccepted === true && !profile.termsAcceptedAt) {
-        tx.set(db.doc(`users/${req.uid}`), { termsAcceptedAt: new Date(time).toISOString() }, { merge: true });
-      }
-      tx.create(ref, {
-        authorUid: req.uid,
-        username: safeName(profile.displayName || req.identity.name),
-        authorTag: tag,
-        photoURL: profile.photoURL ?? req.identity.picture ?? null,
-        title,
-        preview: body,
-        time: 'Just now',
-        likes: 0,
-        comments: 0,
-        deleted: false,
-        createdAt: new Date(time).toISOString(),
-      });
+    const { course, enrollment } = await loadCourse(req.uid, targetCourseId, null, req.identity.email);
+    const courseMeta = courseMetadata(targetCourseId, course, enrollment, now());
+    res.json({
+      synced: payload !== null,
+      active: courseMeta.access.state === 'active',
+      course: courseMeta,
+      serverNow: new Date(now()).toISOString(),
     });
-    res.status(201).json({ id: ref.id });
-  }));
-
-  app.put('/forum/posts/:postId', route(async (req, res) => {
-    requireValue(!req.reviewGrant, 'Forum editing is unavailable for reviewer accounts.', 403);
-    const postId = id(req.params.postId);
-    const title = text(req.body.title, 'Title', 160);
-    const body = text(req.body.body, 'Message', 6000);
-    requireValue(!isBannedText(title + ' ' + body), 'Please revise the language in your post before submitting.');
-    const time = now();
-    await db.runTransaction(async tx => {
-      await readForumParticipant(tx, req.uid, time);
-      const ref = db.doc(`forum_posts/${postId}`);
-      const snap = await tx.get(ref);
-      requireValue(snap.exists && snap.data().deleted !== true, 'Discussion not found.', 404);
-      requireValue(snap.data().official !== true && isAuthor(snap.data(), req.identity), 'You can edit only your own post.', 403);
-      tx.update(ref, { title, preview: body, time: 'Just now (Edited)', updatedAt: new Date(time).toISOString() });
-    });
-    res.json({ ok: true });
-  }));
-
-  app.delete('/forum/posts/:postId', route(async (req, res) => {
-    requireValue(!req.reviewGrant, 'Forum deletion is unavailable for reviewer accounts.', 403);
-    const postId = id(req.params.postId);
-    const time = now();
-    await db.runTransaction(async tx => {
-      const ref = db.doc(`forum_posts/${postId}`);
-      const snap = await tx.get(ref);
-      requireValue(snap.exists && snap.data().deleted !== true, 'Discussion not found.', 404);
-      requireValue(snap.data().official !== true && isAuthor(snap.data(), req.identity), 'You can delete only your own post.', 403);
-      tx.update(ref, { deleted: true, title: '[deleted]', preview: '', deletedAt: new Date(time).toISOString() });
-    });
-    res.json({ ok: true });
-  }));
-
-  app.post('/forum/posts/:postId/like', route(async (req, res) => {
-    requireValue(!req.reviewGrant, 'Forum reactions are unavailable for reviewer accounts.', 403);
-    const postId = id(req.params.postId);
-    const time = now();
-    const result = await db.runTransaction(async tx => {
-      const { commitLimit } = await readForumParticipant(tx, req.uid, time, 'like');
-      const postRef = db.doc(`forum_posts/${postId}`);
-      const likeRef = postRef.collection('likes').doc(req.uid);
-      const [postSnap, likeSnap] = await tx.getAll(postRef, likeRef);
-      requireValue(postSnap.exists && postSnap.data().deleted !== true, 'Discussion not found.', 404);
-      commitLimit();
-      const currentLikes = Number.isFinite(postSnap.data().likes) ? postSnap.data().likes : 0;
-      if (likeSnap.exists) {
-        const likes = Math.max(0, currentLikes - 1);
-        tx.delete(likeRef);
-        tx.update(postRef, { likes });
-        return { liked: false, likes };
-      }
-      const likes = currentLikes + 1;
-      tx.create(likeRef, { uid: req.uid, createdAt: new Date(time).toISOString() });
-      tx.update(postRef, { likes });
-      return { liked: true, likes };
-    });
-    res.json(result);
-  }));
-
-  app.post('/forum/posts/:postId/comments', route(async (req, res) => {
-    requireValue(!req.reviewGrant, 'Forum replies are unavailable for reviewer accounts.', 403);
-    const postId = id(req.params.postId);
-    const body = text(req.body.text, 'Reply', 6000);
-    requireValue(!isBannedText(body), 'Please keep your response respectful and appropriate.');
-    const parentId = req.body.parentId ? id(req.body.parentId) : null;
-    const commentRef = db.collection(`forum_posts/${postId}/comments`).doc();
-    const time = now();
-    await db.runTransaction(async tx => {
-      const { profile, tag, commitLimit } = await readForumParticipant(tx, req.uid, time, 'comment');
-      const postRef = db.doc(`forum_posts/${postId}`);
-      const parentRef = parentId ? postRef.collection('comments').doc(parentId) : null;
-      const [postSnap, parentSnap] = parentRef ? await tx.getAll(postRef, parentRef) : [await tx.get(postRef), null];
-      requireValue(postSnap.exists && postSnap.data().deleted !== true, 'Discussion not found.', 404);
-      let replyToUsername = null;
-      let replyToTag = null;
-      if (parentRef) {
-        requireValue(parentSnap.exists, 'Parent reply not found.', 404);
-        const parentData = parentSnap.data();
-        replyToUsername = parentData.official ? 'Orange Elixirs' : safeName(parentData.username);
-        replyToTag = parentData.official ? null : (parentData.authorTag || (parentData.authorUid ? userTagForUid(parentData.authorUid) : null));
-      }
-      commitLimit();
-      tx.create(commentRef, {
-        authorUid: req.uid,
-        username: safeName(profile.displayName || req.identity.name),
-        authorTag: tag,
-        photoURL: profile.photoURL ?? req.identity.picture ?? null,
-        text: body,
-        likes: 0,
-        deleted: false,
-        createdAt: new Date(time).toISOString(),
-        ...(parentId ? { parentId, replyToUsername, ...(replyToTag ? { replyToTag } : {}) } : {}),
-      });
-    });
-    res.status(201).json({ id: commentRef.id });
-  }));
-
-  app.delete('/forum/posts/:postId/comments/:commentId', route(async (req, res) => {
-    requireValue(!req.reviewGrant, 'Forum deletion is unavailable for reviewer accounts.', 403);
-    const postId = id(req.params.postId);
-    const commentId = id(req.params.commentId);
-    const time = now();
-    await db.runTransaction(async tx => {
-      const postRef = db.doc(`forum_posts/${postId}`);
-      const commentRef = postRef.collection('comments').doc(commentId);
-      const [postSnap, commentSnap] = await tx.getAll(postRef, commentRef);
-      requireValue(commentSnap.exists && commentSnap.data().deleted !== true, 'Reply not found.', 404);
-      requireValue(commentSnap.data().official !== true && isAuthor(commentSnap.data(), req.identity), 'You can delete only your own reply.', 403);
-      tx.update(commentRef, { text: '[deleted]', deleted: true, deletedAt: new Date(time).toISOString() });
-      if (postSnap.exists) {
-        tx.update(postRef, { comments: Math.max(0, (postSnap.data().comments || 0) - 1) });
-      }
-    });
-    res.json({ ok: true });
-  }));
-
-  app.post('/forum/posts/:postId/comments/:commentId/like', route(async (req, res) => {
-    requireValue(!req.reviewGrant, 'Forum reactions are unavailable for reviewer accounts.', 403);
-    const postId = id(req.params.postId);
-    const commentId = id(req.params.commentId);
-    const time = now();
-    const result = await db.runTransaction(async tx => {
-      const { commitLimit } = await readForumParticipant(tx, req.uid, time, 'like');
-      const commentRef = db.doc(`forum_posts/${postId}/comments/${commentId}`);
-      const likeRef = commentRef.collection('likes').doc(req.uid);
-      const [commentSnap, likeSnap] = await tx.getAll(commentRef, likeRef);
-      requireValue(commentSnap.exists && commentSnap.data().deleted !== true, 'Reply not found.', 404);
-      commitLimit();
-      const currentLikes = Number.isFinite(commentSnap.data().likes) ? commentSnap.data().likes : 0;
-      if (likeSnap.exists) {
-        const likes = Math.max(0, currentLikes - 1);
-        tx.delete(likeRef);
-        tx.update(commentRef, { likes });
-        return { liked: false, likes };
-      }
-      const likes = currentLikes + 1;
-      tx.create(likeRef, { uid: req.uid, createdAt: new Date(time).toISOString() });
-      tx.update(commentRef, { likes });
-      return { liked: true, likes };
-    });
-    res.json(result);
-  }));
-
-  app.post('/reports', route(async (req, res) => {
-    requireValue(!req.reviewGrant, 'Reporting is unavailable for reviewer accounts.', 403);
-    const type = req.body.type;
-    requireValue(['post', 'reply'].includes(type), 'Invalid report type.');
-    const postId = id(req.body.postId);
-    const targetId = type === 'post' ? postId : id(req.body.targetId);
-    const reason = text(req.body.reason, 'Reason', 1500);
-    const reportRef = db.collection('reports').doc();
-    const time = now();
-    await db.runTransaction(async tx => {
-      const { commitLimit } = await readForumParticipant(tx, req.uid, time, 'report');
-      const targetRef = type === 'post'
-        ? db.doc(`forum_posts/${postId}`)
-        : db.doc(`forum_posts/${postId}/comments/${targetId}`);
-      const targetSnap = await tx.get(targetRef);
-      requireValue(targetSnap.exists, 'The reported content no longer exists.', 404);
-      const target = targetSnap.data();
-      const content = type === 'post'
-        ? `${target.title || ''}: ${target.preview || ''}`
-        : (target.text || target.content || '');
-      commitLimit();
-      tx.create(reportRef, {
-        type,
-        targetId,
-        postId,
-        reportedUserUid: target.authorUid || null,
-        reportedUsername: target.official ? 'Orange Elixirs' : safeName(target.username),
-        ...(target.official ? {} : { reportedUserTag: target.authorTag || (target.authorUid ? userTagForUid(target.authorUid) : null) }),
-        content: content.slice(0, 2000),
-        reason,
-        reporterUid: req.uid,
-        status: 'open',
-        createdAt: new Date(time).toISOString(),
-      });
-    });
-    res.status(201).json({ id: reportRef.id });
   }));
 
   app.use((req, res) => res.status(404).json({ error: 'This operation is unavailable.' }));

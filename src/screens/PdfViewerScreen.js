@@ -90,13 +90,17 @@ export default function PdfViewerScreen({ route, navigation }) {
   }, [ios, focused, captureKey]);
 
   useEffect(() => {
-    if (!focused || !courseId || !media?.pdfUrl) return;
+    if (!focused || !courseId || !media?.pdfUrl) return undefined;
     let active = true;
-    const timer = setInterval(async () => {
+    let timer;
+    let lastState = AppState.currentState || 'active';
+
+    const verifyChapterAccess = async () => {
       try {
         const result = await studentApi('/courses/' + encodeURIComponent(courseId));
         const chapter = result?.course?.modules?.find(m => m.id === moduleId);
         if (active && (!chapter || chapter.locked)) {
+          if (uid) removeCachedChapterPdf(uid, courseId, moduleId).catch(() => {});
           setAccessError('Your course access has expired.');
         }
       } catch (e) {
@@ -105,9 +109,41 @@ export default function PdfViewerScreen({ route, navigation }) {
           setAccessError(e.message || 'Your course access has expired.');
         }
       }
-    }, 60000);
-    return () => { active = false; clearInterval(timer); };
-  }, [focused, courseId, media?.pdfUrl]);
+    };
+
+    const scheduleExpiryTimer = () => {
+      if (media?.isFree || !media?.accessExpiresAt) return;
+      const expiresAtMs = Date.parse(media.accessExpiresAt);
+      if (!Number.isFinite(expiresAtMs)) return;
+      const remainingMs = expiresAtMs - Date.now();
+      if (remainingMs <= 0) {
+        verifyChapterAccess();
+        return;
+      }
+      const MAX_DELAY_MS = 2147483647;
+      const delayMs = Math.min(remainingMs + 1000, MAX_DELAY_MS);
+      timer = setTimeout(() => {
+        if (!active) return;
+        if (Date.now() >= expiresAtMs) verifyChapterAccess();
+        else scheduleExpiryTimer();
+      }, delayMs);
+    };
+
+    scheduleExpiryTimer();
+    const sub = AppState.addEventListener('change', nextState => {
+      const wasBackground = lastState !== 'active';
+      lastState = nextState;
+      if (wasBackground && nextState === 'active') {
+        verifyChapterAccess();
+      }
+    });
+
+    return () => {
+      active = false;
+      if (timer) clearTimeout(timer);
+      sub.remove();
+    };
+  }, [focused, courseId, moduleId, uid, media?.pdfUrl, media?.isFree, media?.accessExpiresAt]);
 
   if (!focused) return null;
 

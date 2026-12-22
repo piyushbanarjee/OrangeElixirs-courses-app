@@ -22,11 +22,6 @@ export default function HomeScreen({ navigation }) {
         <StudioButton title={loading && !course ? 'Loading course…' : active ? 'Continue reading' : 'Explore the course'}
           disabled={loading && !course} onPress={() => navigation.navigate('Courses')}/>}
     </View>
-    <View style={studioStyles.card}>
-      <Text accessibilityRole="header" style={[studioStyles.label, { fontSize: 21 }]}>Community</Text>
-      <Text style={studioStyles.body}>Ask a question or join a discussion.</Text>
-      <StudioButton title="Open forum" secondary onPress={() => navigation.navigate('Forum')}/>
-    </View>
     <StudioButton title="Notifications" secondary onPress={() => navigation.navigate('Notifications')}/>
   </StudioScreen>;
 }

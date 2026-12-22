@@ -86,11 +86,12 @@ describe('Student learning service', { skip: !process.env.FIRESTORE_EMULATOR_HOS
     const removalApp = createStudentApi({ db, auth, now: () => clock, logger: console });
     const remove = token => request(removalApp).post('/account/deletion-request')
       .set('Authorization', 'Bearer ' + token).send({ confirm: true });
+    // H9: /account/session succeeds with stale auth_time when no deletion is pending.
+    await request(removalApp).post('/account/session').set('Authorization', 'Bearer old').send({}).expect(200)
+      .expect(response => assert.equal(response.body.deletionCancelled, false));
+
     await db.doc('users/alice').set({ email: 'alice@example.com' });
     await enroll();
-    await db.doc('forum_posts/alice-post').set({
-      authorUid: 'alice', authorEmail: 'alice@example.com', title: 'User content', likedBy: [],
-    });
     const pausedApp = createStudentApi({ db, auth, deletionWorkerEnabled: false, now: () => clock });
     await request(pausedApp).post('/account/deletion-request').set('Authorization', 'Bearer recent')
       .send({ confirm: true }).expect(503);
@@ -113,9 +114,6 @@ describe('Student learning service', { skip: !process.env.FIRESTORE_EMULATOR_HOS
     assert.deepEqual(removed, ['alice']);
     assert.equal((await db.doc('users/alice').get()).exists, false);
     assert.equal((await db.doc('users/alice/enrollments/course').get()).exists, false);
-    const post = (await db.doc('forum_posts/alice-post').get()).data();
-    assert.equal(post.deleted, true);
-    assert.equal(post.authorEmail, undefined);
     await request(removalApp).get('/courses/course').set('Authorization', 'Bearer recent').expect(403);
   });
 
@@ -193,11 +191,9 @@ describe('Student learning service', { skip: !process.env.FIRESTORE_EMULATOR_HOS
     await as('get', '/courses/course', 'bob').expect(404);
     const learning = await as('get', '/my-courses').expect(200); assert.equal(learning.body.items.length, 1);
   });
-  test('free re-enrollment does not override withdrawn access and forum bans do not remove course access', async () => {
+  test('free re-enrollment does not override withdrawn access', async () => {
     await db.doc('courses/course').update({ pricePaise: 0 });
     await enroll('alice', 'revoked'); await as('post', '/courses/course/enroll').send({}).expect(403);
-    await enroll(); await db.doc('users/alice').set({ isBlockedIndefinitely: true });
-    await as('get', '/courses/course/modules/lesson/media').expect(200);
   });
   test('progress merges concurrent completions and rejects missing or unauthorized lessons', async () => {
     await as('post', '/courses/course/progress').send({ moduleId: 'lesson' }).expect(403);
@@ -214,38 +210,56 @@ describe('Student learning service', { skip: !process.env.FIRESTORE_EMULATOR_HOS
     const other = await as('get', '/purchases', 'bob').expect(200); assert.equal(other.body.items.length, 0);
   });
 
-  test('forum writes run server-side without emails, enforce whole-word moderation, rate limits, and soft delete', async () => {
-    await db.doc('users/alice').set({ email: 'alice@example.com', displayName: 'Alice' });
-    await db.doc('users/bob').set({ email: 'bob@example.com', displayName: 'Bob' });
-    await as('post', '/forum/posts').send({ title: 'What the fuck', body: 'Bad' }).expect(400);
-    const created = await as('post', '/forum/posts').send({ title: 'Sensex asset class', body: 'Passive index funds' }).expect(201);
-    const postId = created.body.id;
-    const saved = (await db.doc('forum_posts/' + postId).get()).data();
-    assert.equal(saved.authorUid, 'alice');
-    assert.equal(saved.authorEmail, undefined);
-    assert.equal(saved.likedBy, undefined);
+  test('purchases/sync reconciles RevenueCat subscriber entitlements and refuses refunded receipts', async () => {
+    const futureIso = new Date(clock + 10 * 86400000).toISOString();
+    const pastPurchaseIso = new Date(clock - 1000).toISOString();
+    const syncApp = createStudentApi({
+      db,
+      auth: { verifyIdToken: async uid => ({ uid, email_verified: true, firebase: { sign_in_provider: 'google.com' } }) },
+      chapterCourseId: 'course',
+      storeProducts: { APP_STORE: 'apple_pass', PLAY_STORE: 'play_pass' },
+      revenueCatEntitlementId: 'pro',
+      now: () => clock,
+      fetchRevenueCatSubscriber: async uid => {
+        if (uid === 'empty') return { subscriber: { entitlements: {} } };
+        if (uid === 'apple-sbx') {
+          return {
+            subscriber: {
+              entitlements: { pro: { product_identifier: 'apple_pass', purchase_date: pastPurchaseIso, expires_date: futureIso } },
+              subscriptions: { apple_pass: { store: 'app_store', is_sandbox: true, store_transaction_id: 'sbx-sync-1' } },
+            },
+          };
+        }
+        return {
+          subscriber: {
+            entitlements: { pro: { product_identifier: 'play_pass', purchase_date: pastPurchaseIso, expires_date: futureIso } },
+            subscriptions: { play_pass: { store: 'play_store', is_sandbox: false, store_transaction_id: 'prod-sync-1' } },
+          },
+        };
+      },
+    });
 
-    const liked = await as('post', `/forum/posts/${postId}/like`, 'bob').send({}).expect(200);
-    assert.equal(liked.body.liked, true);
-    assert.equal(liked.body.likes, 1);
-    assert.equal((await db.doc(`forum_posts/${postId}/likes/bob`).get()).exists, true);
+    const emptyRes = await request(syncApp).post('/purchases/sync').set('Authorization', 'Bearer empty').send({}).expect(200);
+    assert.equal(emptyRes.body.active, false);
 
-    const commentRes = await as('post', `/forum/posts/${postId}/comments`, 'bob').send({ text: 'Great Sensex question' }).expect(201);
-    const commentId = commentRes.body.id;
-    await as('post', `/forum/posts/${postId}/comments`, 'alice').send({ text: 'Thanks', parentId: commentId }).expect(201);
-    const replies = (await db.collection(`forum_posts/${postId}/comments`).get()).docs.map(d => d.data());
-    assert.ok(replies.some(r => r.replyToUsername === 'Bob' && r.authorEmail === undefined));
+    const sbxRes = await request(syncApp).post('/purchases/sync').set('Authorization', 'Bearer apple-sbx').send({}).expect(200);
+    assert.equal(sbxRes.body.active, true);
+    assert.equal((await db.doc('users/apple-sbx/enrollments/course').get()).data().environment, 'SANDBOX');
 
-    const reportRes = await as('post', '/reports', 'bob').send({ type: 'post', postId, targetId: postId, reason: 'Off topic' }).expect(201);
-    const reportData = (await db.doc('reports/' + reportRes.body.id).get()).data();
-    assert.equal(reportData.content, 'Sensex asset class: Passive index funds');
-    assert.equal(reportData.reportedUsername, 'Alice');
+    const prodRes = await request(syncApp).post('/purchases/sync').set('Authorization', 'Bearer alice').send({}).expect(200);
+    assert.equal(prodRes.body.active, true);
+    assert.equal(prodRes.body.course.access.state, 'active');
 
-    for (let i = 0; i < 4; i++) await as('post', '/forum/posts').send({ title: 'Post ' + i, body: 'Body' }).expect(201);
-    await as('post', '/forum/posts').send({ title: 'Post 6', body: 'Rate limited' }).expect(429);
+    // H4: A refunded receipt is never resurrected by /purchases/sync.
+    const { createHash } = await import('node:crypto');
+    const refundedId = createHash('sha256').update('PRODUCTION:PLAY_STORE:prod-sync-1').digest('hex');
+    await db.doc(`store_transactions/${refundedId}`).update({ status: 'refunded' });
+    await db.doc('users/alice/enrollments/course').set({ status: 'refunded', courseId: 'course' });
+    const refundedRes = await request(syncApp).post('/purchases/sync').set('Authorization', 'Bearer alice').send({}).expect(200);
+    assert.equal(refundedRes.body.active, false);
 
-    await as('delete', `/forum/posts/${postId}`).expect(200);
-    assert.equal((await db.doc('forum_posts/' + postId).get()).data().deleted, true);
+    // Removed forum endpoints return 404.
+    await request(syncApp).get('/forum/posts').set('Authorization', 'Bearer alice').expect(404);
   });
 
   test('free chapters are accessible without purchase while paid chapters remain server-gated and ordered', async () => {
@@ -362,93 +376,9 @@ describe('Student learning service', { skip: !process.env.FIRESTORE_EMULATOR_HOS
     assert.equal(renamed.body.displayName, 'Rahul Sharma');
     assert.equal(renamed.body.tag, ok.body.tag);
     assert.equal(authUpdates.at(-1).displayName, 'Rahul Sharma');
-
-    const beforeProfile = await request(profileApp).get('/account/profile')
-      .set('Authorization', 'Bearer noemail')
-      .expect(200);
-    assert.equal(beforeProfile.body.termsAcceptedAt, null);
-
-    const accepted = await request(profileApp).post('/account/profile')
-      .set('Authorization', 'Bearer noemail')
-      .send({ acceptTerms: true })
-      .expect(200);
-    assert.ok(accepted.body.termsAcceptedAt);
-
-    const afterProfile = await request(profileApp).get('/account/profile')
-      .set('Authorization', 'Bearer noemail')
-      .expect(200);
-    assert.equal(afterProfile.body.termsAcceptedAt, accepted.body.termsAcceptedAt);
   });
 
-  test('forum bypass usernames are scrubbed and forum search enforces min length, read cap of 100, and rate limit', async () => {
-    await db.doc('users/forged').set({ email: 'forged@example.com', displayName: '0range Elixirs', tag: 'f0rg' });
-    const postRes = await as('post', '/forum/posts', 'forged')
-      .send({ title: 'Sensex basics', body: 'Index investing overview' })
-      .expect(201);
-    const createdPost = (await db.doc('forum_posts/' + postRes.body.id).get()).data();
-    assert.equal(createdPost.username, 'Active Student');
-    assert.equal(createdPost.authorTag, 'f0rg');
-
-    const commentRes = await as('post', `/forum/posts/${postRes.body.id}/comments`, 'forged')
-      .send({ text: 'First reply' })
-      .expect(201);
-    const createdComment = (await db.doc(`forum_posts/${postRes.body.id}/comments/${commentRes.body.id}`).get()).data();
-    assert.equal(createdComment.username, 'Active Student');
-    assert.equal(createdComment.authorTag, 'f0rg');
-
-    const observedLimits = [];
-    const trackedDb = new Proxy(db, {
-      get(target, prop) {
-        if (prop === 'collection') {
-          return path => {
-            const col = target.collection(path);
-            if (path !== 'forum_posts') return col;
-            return new Proxy(col, {
-              get(cTarget, cProp) {
-                if (cProp !== 'orderBy') return cTarget[cProp].bind(cTarget);
-                return (...args) => {
-                  const ordered = cTarget.orderBy(...args);
-                  return new Proxy(ordered, {
-                    get(oTarget, oProp) {
-                      if (oProp !== 'limit') return oTarget[oProp].bind(oTarget);
-                      return count => {
-                        observedLimits.push(count);
-                        return oTarget.limit(count);
-                      };
-                    },
-                  });
-                };
-              },
-            });
-          };
-        }
-        return typeof target[prop] === 'function' ? target[prop].bind(target) : target[prop];
-      },
-    });
-    const searchApp = createStudentApi({
-      db: trackedDb,
-      auth: { verifyIdToken: async uid => ({ uid, email_verified: true, firebase: { sign_in_provider: 'google.com' } }) },
-      now: () => clock,
-    });
-    const search = (q, uid = 'alice') => request(searchApp)
-      .get('/forum/posts?q=' + encodeURIComponent(q))
-      .set('Authorization', 'Bearer ' + uid);
-
-    const shortRes = await search('ab').expect(200);
-    assert.deepEqual(shortRes.body.items, []);
-    assert.deepEqual(observedLimits, []);
-
-    const hitRes = await search('sensex').expect(200);
-    assert.equal(hitRes.body.items.length, 1);
-    assert.equal(hitRes.body.items[0].username, 'Active Student');
-    assert.equal(hitRes.body.items[0].authorTag, 'f0rg');
-    assert.deepEqual(observedLimits, [100]);
-
-    for (let i = 0; i < 29; i += 1) await search('sensex').expect(200);
-    await search('sensex').expect(429);
-  });
-
-  test('account deletion purges Firestore data, likes, reports, rate limits, Apple tokens, and tester grants even when Auth user is missing', async () => {
+  test('account deletion purges Firestore data, Apple tokens, and tester grants even when Auth user is missing', async () => {
     const exchanged = [];
     const revoked = [];
     const appleTokens = {
@@ -468,13 +398,7 @@ describe('Student learning service', { skip: !process.env.FIRESTORE_EMULATOR_HOS
     const grant = testerGrantRef(db, 'ghost@example.com');
     await grant.set({ email: 'ghost@example.com', courseId: 'course', expiresAtMs: clock + 100000 });
     await db.doc('users/ghost').set({ email: 'ghost@example.com' });
-    await db.doc('rate_limits/ghost').set({ post: { count: 1, windowStart: clock } });
     await db.doc('sandbox_testers/ghost').set({ allowed: true });
-    await db.doc('forum_posts/other-post').set({ authorUid: 'bob', title: 'Other', likes: 1 });
-    await db.doc('forum_posts/other-post/likes/ghost').set({ uid: 'ghost' });
-    await db.doc('forum_posts/other-post/comments/other-comment').set({ authorUid: 'bob', text: 'Reply', likes: 1 });
-    await db.doc('forum_posts/other-post/comments/other-comment/likes/ghost').set({ uid: 'ghost' });
-    await db.doc('reports/rep-uid').set({ reportedUserUid: 'ghost', reportedUsername: 'Ghost', content: 'Flagged', status: 'open' });
 
     await request(deletionApp).post('/account/deletion-request')
       .set('Authorization', 'Bearer recent')
@@ -488,16 +412,8 @@ describe('Student learning service', { skip: !process.env.FIRESTORE_EMULATOR_HOS
 
     assert.deepEqual(revoked, ['rc_refresh_code-123']);
     assert.equal((await db.doc('users/ghost').get()).exists, false);
-    assert.equal((await db.doc('rate_limits/ghost').get()).exists, false);
     assert.equal((await db.doc('sandbox_testers/ghost').get()).exists, false);
     assert.equal((await grant.get()).exists, false);
-    assert.equal((await db.doc('forum_posts/other-post').get()).data().likes, 0);
-    assert.equal((await db.doc('forum_posts/other-post/likes/ghost').get()).exists, false);
-    assert.equal((await db.doc('forum_posts/other-post/comments/other-comment').get()).data().likes, 0);
-    assert.equal((await db.doc('forum_posts/other-post/comments/other-comment/likes/ghost').get()).exists, false);
-    const scrubbedReport = (await db.doc('reports/rep-uid').get()).data();
-    assert.equal(scrubbedReport.reportedUserUid, undefined);
-    assert.equal(scrubbedReport.content, '');
   });
 
   test('studentApi enforces App Check when enabled and rejects missing or invalid tokens', async () => {

@@ -9,19 +9,15 @@ export function resolveNotificationTarget(item) {
       },
     };
   }
-  if (item.postId) {
-    return {
-      name: 'Main',
-      params: {
-        screen: 'Forum',
-        params: {
-          postId: item.postId,
-          ...(item.commentId ? { commentId: item.commentId } : {}),
-        },
-      },
-    };
-  }
   return null;
+}
+
+function safeDecode(segment) {
+  try {
+    return decodeURIComponent(segment);
+  } catch {
+    return null;
+  }
 }
 
 export function parseAppDeepLink(rawUrl) {
@@ -36,17 +32,17 @@ export function parseAppDeepLink(rawUrl) {
   const rawPath = parsed.protocol === 'orangeelixirs:'
     ? `/${parsed.host}${parsed.pathname}`
     : parsed.pathname;
-  const parts = rawPath.split('/').filter(Boolean).map(p => decodeURIComponent(p));
-  if (!parts.length) return null;
+  const segments = rawPath.split('/').filter(Boolean);
+  if (!segments.length) return null;
+  const parts = [];
+  for (const segment of segments) {
+    const decoded = safeDecode(segment);
+    if (decoded === null) return null;
+    parts.push(decoded);
+  }
 
   if (parts[0] === 'notifications') {
     return { name: 'Notifications' };
-  }
-  if (parts[0] === 'forum' && parts[1]) {
-    return resolveNotificationTarget({
-      postId: parts[1],
-      commentId: parsed.searchParams.get('commentId') || undefined,
-    });
   }
   if (parts[0] === 'courses' && parts[1]) {
     const chapterIndex = parts.indexOf('chapters');

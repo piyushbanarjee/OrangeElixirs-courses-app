@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Alert, Platform, StyleSheet, Switch, Text, View } from 'react-native';
+import { Alert, Linking, Platform, StyleSheet, Switch, Text, View } from 'react-native';
 import { signOut } from 'firebase/auth';
 import { auth } from '../config/firebase';
 import { confirmAccountIdentity, linkIdentity } from '../services/accountIdentity';
@@ -72,7 +72,7 @@ export function AccountSettingsScreen({ navigation }) {
       <View style={studioStyles.card}>
         <Text style={studioStyles.label}>Delete account</Text>
         <Text style={studioStyles.body}>
-          Deletion removes your profile, course access and forum content after 30 days. Signing back in before the deadline cancels it.
+          Deletion removes your profile and course access after 30 days. Signing back in before the deadline cancels it.
         </Text>
         {!!error && <Text accessibilityRole="alert" style={studioStyles.error}>{error}</Text>}
         <StudioButton
@@ -160,8 +160,17 @@ export default function SettingsScreen({ navigation }) {
       </View>
       <View style={studioStyles.card}>
         <Text accessibilityRole="header" style={studioStyles.label}>Account and privacy</Text>
-        <StudioButton title="Blocked users" secondary onPress={() => navigation.navigate('BlockedUsers')}/>
         <StudioButton title="Legal & policies" secondary onPress={() => navigation.navigate('Legal')}/>
+        <StudioButton
+          title="Contact support"
+          secondary
+          onPress={() => Linking.openURL(`mailto:${process.env.EXPO_PUBLIC_SUPPORT_EMAIL || 'support@orangeelixirs.com'}`).catch(() => {})}
+        />
+        <StudioButton
+          title="Privacy policy"
+          secondary
+          onPress={() => Linking.openURL(process.env.EXPO_PUBLIC_PRIVACY_POLICY_URL || 'https://orangeelixirs.com/privacy').catch(() => {})}
+        />
         {!reviewer && <StudioButton title="Account options" secondary onPress={() => navigation.navigate('AccountSettings')}/>}
         <StudioButton
           title="Sign out"

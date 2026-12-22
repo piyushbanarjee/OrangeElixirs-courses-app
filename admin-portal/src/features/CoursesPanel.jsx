@@ -38,7 +38,16 @@ export default function CoursesPanel({ course, request, run, pending, session, o
         expectedRevision: revision,
       }));
       if (Number.isInteger(res?.revision)) setRevision(res.revision);
-      if (Array.isArray(res?.modules)) setForm(old => ({ ...old, modules: normalizeChapters(res.modules) }));
+      if (Array.isArray(res?.modules)) {
+        const byId = new Map(normalizeChapters(res.modules).map(m => [m.id, m]));
+        setForm(old => ({
+          ...old,
+          modules: normalizeChapters(old.modules.map(m => {
+            const synced = byId.get(m.id);
+            return synced ? { ...m, order: synced.order, isFree: synced.isFree } : m;
+          })),
+        }));
+      }
     } catch (e) {
       setForm(old => ({ ...old, modules: prevModules }));
       setError(e.message || 'Could not reorder chapters. Changes were reverted.');
@@ -65,7 +74,16 @@ export default function CoursesPanel({ course, request, run, pending, session, o
         expectedRevision: revision,
       }));
       if (Number.isInteger(res?.revision)) setRevision(res.revision);
-      if (Array.isArray(res?.modules)) setForm(old => ({ ...old, modules: normalizeChapters(res.modules) }));
+      if (Array.isArray(res?.modules)) {
+        const byId = new Map(normalizeChapters(res.modules).map(m => [m.id, m]));
+        setForm(old => ({
+          ...old,
+          modules: normalizeChapters(old.modules.map(m => {
+            const synced = byId.get(m.id);
+            return synced ? { ...m, order: synced.order, isFree: synced.isFree } : m;
+          })),
+        }));
+      }
     } catch (e) {
       setForm(old => ({ ...old, modules: prevModules }));
       setError(e.message || 'Could not update chapter access. Changes were reverted.');

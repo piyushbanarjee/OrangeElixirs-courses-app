@@ -15,12 +15,21 @@ test('PIN is hashed with a unique salt and isolated by account', async () => {
   assert.equal([...values.values()].some(value => value.includes('4321')), false);
   assert.deepEqual(await store.verifyPin('one', '4321'), { success: true }); assert.equal(await store.hasPin('three'), false);
 });
-test('five failures persist a lockout, including for a correct PIN', async () => {
+test('five failures persist an escalating lockout, including for a correct PIN', async () => {
   const { store, advance } = setup(); await store.savePin('one', '4321');
   for (let i = 0; i < 5; i++) await store.verifyPin('one', '0000');
   assert.equal((await store.verifyPin('one', '4321')).retryAfterSeconds, 60);
-  advance(60001); assert.deepEqual(await store.verifyPin('one', '4321'), { success: true });
+  advance(60001);
+  for (let i = 0; i < 5; i++) await store.verifyPin('one', '0000');
+  assert.equal((await store.verifyPin('one', '4321')).retryAfterSeconds, 300);
+  advance(300001);
+  for (let i = 0; i < 5; i++) await store.verifyPin('one', '0000');
+  assert.equal((await store.verifyPin('one', '4321')).retryAfterSeconds, 900);
+  advance(900001);
+  assert.deepEqual(await store.verifyPin('one', '4321'), { success: true });
   assert.equal((await store.verifyPin('one', '0000')).retryAfterSeconds, 0);
+  for (let i = 0; i < 5; i++) await store.verifyPin('one', '0000');
+  assert.equal((await store.verifyPin('one', '4321')).retryAfterSeconds, 60);
 });
 test('invalid identities, malformed records and failed storage fail closed', async () => {
   const { store, values } = setup(); await assert.rejects(store.savePin('', '1234')); await assert.rejects(store.savePin('one', '12'));

@@ -60,15 +60,6 @@ export function courseInput(input) {
   return { title, description, category, pricePaise: input.pricePaise, currency: 'INR', accessDays: input.accessDays, playProductId, status: input.status, modules,
     duration: `${modules.length} lesson${modules.length === 1 ? '' : 's'}` };
 }
-export function moderatorAction(input, now = Date.now()) {
-  const reason = text(input.reason, 'Reason', 1500);
-  requireValue(['warn', 'suspend', 'restore'].includes(input.action), 'Unknown moderation action.');
-  if (input.action === 'suspend') {
-    requireValue(input.days === null || (Number.isInteger(input.days) && input.days >= 1 && input.days <= 365), 'Suspension must last 1–365 days, or be indefinite.');
-  }
-  const blockedUntil = input.action === 'suspend' && input.days !== null ? now + input.days * 86400000 : null;
-  return { reason, blockedUntil, isBlockedIndefinitely: input.action === 'suspend' && input.days === null };
-}
 export function assertRole(staff, ownerOnly = false) {
   requireValue(staff && ['owner', 'admin'].includes(staff.role) && staff.active !== false, 'This account has no portal access.', 403);
   requireValue(!ownerOnly || staff.role === 'owner', 'Only the owner can perform this action.', 403);

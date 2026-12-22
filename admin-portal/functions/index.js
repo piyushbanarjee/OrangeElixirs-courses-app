@@ -6,18 +6,21 @@ import { getStorage } from 'firebase-admin/storage';
 import { onRequest } from 'firebase-functions/v2/https';
 import { onSchedule } from 'firebase-functions/v2/scheduler';
 import { createAppleTokenManager, processDueAccountDeletions } from './account-deletion.mjs';
-import { onDocumentCreated } from 'firebase-functions/v2/firestore';
 import { defineSecret, defineString } from 'firebase-functions/params';
 import { createApi } from './api.mjs';
 import { createChapterStorage } from './chapter-storage.mjs';
-import { handleReplyCreated } from './notifications.mjs';
 import { createStudentApi } from './student-api.mjs';
 import { createPurchaseWebhook } from './purchase-webhook.mjs';
 
 initializeApp();
 const db = getFirestore();
 const extraOrigins = defineString('ADMIN_ALLOWED_ORIGINS', { default: '' });
+const appleProduct = defineString('APPLE_PASS_PRODUCT_ID', { default: '' });
+const googleProduct = defineString('GOOGLE_PASS_PRODUCT_ID', { default: '' });
+const testProduct = defineString('TEST_PASS_PRODUCT_ID', { default: '' });
+const revenueCatEntitlementId = defineString('REVENUECAT_ENTITLEMENT_ID', { default: '' });
 const applePrivateKey = defineSecret('APPLE_PRIVATE_KEY');
+const revenueCatApiKey = defineSecret('REVENUECAT_API_KEY');
 const courseId = 'orange-elixirs-course';
 const deletionWorkerEnabled = process.env.ENABLE_ACCOUNT_DELETION_WORKER !== 'false';
 const enforceAppCheck = process.env.ENFORCE_APP_CHECK === 'true';
@@ -28,54 +31,113 @@ if ((process.env.APPLE_PASS_PRODUCT_ID || process.env.GOOGLE_PASS_PRODUCT_ID) &&
   throw new Error('ENABLE_REVENUECAT_WEBHOOK must be true when store product IDs are configured.');
 }
 
-export const studentApi = onRequest({ region: 'asia-south1', maxInstances: 3, timeoutSeconds: 30, secrets: [applePrivateKey] }, (req, res) => {
-  req.url = req.url.replace(/^\/account-api(?=\/)/, '');
-  return createStudentApi({
-    db, auth: getAuth(),
-    chapterCourseId: courseId,
-    signMedia: createChapterStorage(getStorage().bucket()).signMedia,
-    deletionWorkerEnabled,
-    appleTokens: getAppleTokens(),
-    appCheck: getAppCheck(),
-    enforceAppCheck,
-  })(req, res);
+const lazyAuth = {
+  verifyIdToken: (...args) => getAuth().verifyIdToken(...args),
+  updateUser: (...args) => getAuth().updateUser(...args),
+  deleteUser: (...args) => getAuth().deleteUser(...args),
+  getUserByEmail: (...args) => getAuth().getUserByEmail(...args),
+};
+const lazyAppCheck = {
+  verifyToken: token => getAppCheck().verifyToken(token),
+};
+const lazyAppleTokens = {
+  get configured() { return getAppleTokens().configured; },
+  exchangeCode: code => getAppleTokens().exchangeCode(code),
+  revokeToken: token => getAppleTokens().revokeToken(token),
+};
+const getChapterStorage = () => createChapterStorage(getStorage().bucket());
+const lazyStorage = {
+  get configured() { return getChapterStorage().configured; },
+  uploadPdf: base64 => getChapterStorage().uploadPdf(base64),
+  ownsPdf: value => getChapterStorage().ownsPdf(value),
+  signMedia: (path, expiresAt) => getChapterStorage().signMedia(path, expiresAt),
+};
+
+const getStoreProducts = () => ({
+  APP_STORE: appleProduct.value(),
+  PLAY_STORE: googleProduct.value(),
+  ...(testProduct.value() ? { TEST_STORE: testProduct.value() } : {}),
 });
 
-export const adminApi = onRequest({ region: 'asia-south1', maxInstances: 3, timeoutSeconds: 120, memory: '512MiB' }, (req, res) => {
+const getAllowedOrigins = () => {
   const project = process.env.GCLOUD_PROJECT;
   const origins = [`https://${project}.web.app`, `https://${project}.firebaseapp.com`, ...extraOrigins.value().split(',').map(x => x.trim()).filter(Boolean)];
   if (process.env.FUNCTIONS_EMULATOR === 'true') origins.push('http://127.0.0.1:5173', 'http://localhost:5173');
-  const storage = createChapterStorage(getStorage().bucket());
-  req.url = req.url.replace(/^\/api(?=\/|$)/, '') || '/';
-  return createApi({ db, auth: getAuth(), storage, allowedOrigins: origins, chapterCourseId: courseId })(req, res);
+  return origins;
+};
+
+function rejectOversizedBody(req, res, maxBytes) {
+  const rawLength = Buffer.isBuffer(req.rawBody) ? req.rawBody.length : 0;
+  const headerLength = Number(req.get?.('content-length') || 0);
+  if (rawLength > maxBytes || (Number.isFinite(headerLength) && headerLength > maxBytes)) {
+    res.status(413).json({ error: 'Request payload is too large.' });
+    return true;
+  }
+  return false;
+}
+
+const studentApp = createStudentApi({
+  db,
+  auth: lazyAuth,
+  chapterCourseId: courseId,
+  signMedia: lazyStorage.signMedia,
+  deletionWorkerEnabled,
+  appleTokens: lazyAppleTokens,
+  appCheck: lazyAppCheck,
+  enforceAppCheck,
+  revenueCatApiKey: () => revenueCatApiKey.value() || '',
+  revenueCatEntitlementId: () => revenueCatEntitlementId.value() || '',
+  storeProducts: getStoreProducts,
 });
 
-export const forumReplyCreated = onDocumentCreated({
-  document: 'forum_posts/{postId}/comments/{commentId}',
+const adminApp = createApi({
+  db,
+  auth: lazyAuth,
+  storage: lazyStorage,
+  allowedOrigins: getAllowedOrigins,
+  chapterCourseId: courseId,
+});
+
+export const studentApi = onRequest({
   region: 'asia-south1',
-  maxInstances: 3,
-  retry: true,
-}, event => handleReplyCreated(db, event));
+  maxInstances: 10,
+  timeoutSeconds: 30,
+  secrets: [applePrivateKey, revenueCatApiKey],
+}, (req, res) => {
+  if (rejectOversizedBody(req, res, 32 * 1024)) return;
+  req.url = req.url.replace(/^\/account-api(?=\/)/, '');
+  return studentApp(req, res);
+});
+
+export const adminApi = onRequest({
+  region: 'asia-south1',
+  maxInstances: 10,
+  timeoutSeconds: 120,
+  memory: '512MiB',
+}, (req, res) => {
+  if (rejectOversizedBody(req, res, 16 * 1024 * 1024)) return;
+  req.url = req.url.replace(/^\/api(?=\/|$)/, '') || '/';
+  return adminApp(req, res);
+});
 
 export const completeAccountDeletions = deletionWorkerEnabled ? onSchedule({
   schedule: 'every 60 minutes', region: 'asia-south1', timeoutSeconds: 540, maxInstances: 1, secrets: [applePrivateKey],
 }, () => processDueAccountDeletions({ db, auth: getAuth(), appleTokens: getAppleTokens() })) : undefined;
 
 function configurePurchaseWebhook() {
-  const appleProduct = defineString('APPLE_PASS_PRODUCT_ID');
-  const googleProduct = defineString('GOOGLE_PASS_PRODUCT_ID');
-  const testProduct = defineString('TEST_PASS_PRODUCT_ID', { default: '' });
   const revenueCatSecret = defineSecret('REVENUECAT_WEBHOOK_SECRET');
+  const handler = createPurchaseWebhook({
+    db,
+    secret: () => revenueCatSecret.value(),
+    courseId,
+    products: getStoreProducts,
+  });
   return onRequest({
-    region: 'asia-south1', maxInstances: 3, timeoutSeconds: 30, secrets: [revenueCatSecret],
-  }, (req, res) => createPurchaseWebhook({
-    db, secret: revenueCatSecret.value(), courseId,
-    products: {
-      APP_STORE: appleProduct.value(),
-      PLAY_STORE: googleProduct.value(),
-      ...(testProduct.value() ? { TEST_STORE: testProduct.value() } : {}),
-    },
-  })(req, res));
+    region: 'asia-south1', maxInstances: 10, timeoutSeconds: 30, secrets: [revenueCatSecret],
+  }, (req, res) => {
+    if (rejectOversizedBody(req, res, 256 * 1024)) return;
+    return handler(req, res);
+  });
 }
 
 export const purchaseWebhook = webhookEnabled ? configurePurchaseWebhook() : undefined;

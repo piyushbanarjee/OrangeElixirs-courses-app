@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { KeyboardAvoidingView, Text, TextInput, View } from 'react-native';
 import { auth } from '../config/firebase';
-import { validateDisplayName } from '../domain/forumModeration';
+import { validateDisplayName } from '../domain/accountValidation';
 import { studentApi } from '../services/studentApi';
 import { authorizePinChange } from '../security/session';
 import { StudioBrand, StudioButton, StudioScreen, studioStyles } from '../components/StudioScreen';
@@ -43,7 +43,7 @@ export default function ChooseNameScreen({ navigation }) {
         <StudioBrand large/>
         <Text accessibilityRole="header" style={studioStyles.heading}>Choose your name</Text>
         <Text style={studioStyles.body}>
-          This is how your posts and replies will appear in the community forum.
+          This name appears on your student profile.
         </Text>
         <View style={studioStyles.card}>
           <Text style={studioStyles.label}>Display name</Text>

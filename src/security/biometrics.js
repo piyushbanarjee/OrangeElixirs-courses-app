@@ -23,9 +23,9 @@ export async function isBiometricEnabled(uid) {
   if (!uid) return false;
   try {
     const value = await AsyncStorage.getItem(prefKey(uid));
-    return value !== '0';
+    return value === '1';
   } catch {
-    return true;
+    return false;
   }
 }
 

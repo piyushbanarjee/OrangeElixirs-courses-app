@@ -1,8 +1,8 @@
 import { createHash } from 'node:crypto';
 
-export function mediaVersionForChapter(pdfUrl, updatedAt = '') {
+export function mediaVersionForChapter(pdfUrl) {
   if (!pdfUrl || typeof pdfUrl !== 'string') return null;
-  return createHash('sha256').update(`${pdfUrl}|${updatedAt || ''}`).digest('hex').slice(0, 16);
+  return createHash('sha256').update(pdfUrl).digest('hex').slice(0, 16);
 }
 
 export function accessState(enrollment, now = Date.now()) {
@@ -48,7 +48,7 @@ export function courseMetadata(courseId, course, enrollment, now = Date.now()) {
       order: m.order,
       hasVideo: Boolean(m.videoUrl),
       hasPdf: Boolean(m.pdfUrl),
-      mediaVersion: mediaVersionForChapter(m.pdfUrl, course.updatedAt),
+      mediaVersion: mediaVersionForChapter(m.pdfUrl),
       locked: !hasChapterAccess(m, enrollment, now),
     })),
     access: { state: accessState(enrollment, now), expiresAt: enrollment?.expiresAt || null, accessDays: enrollment?.accessDays || null },

@@ -7,7 +7,7 @@ import { doc, onSnapshot } from 'firebase/firestore';
 import { auth, db } from '../config/firebase';
 import { useCourse } from '../hooks/useCourse';
 import { remainingAccess } from '../domain/learning.mjs';
-import { fetchOfferings, fetchPass, purchasePackage, purchasePass, restorePurchases, syncEntitlementsSilently } from '../services/purchases';
+import { fetchOfferings, fetchPass, purchasePackage, purchasePass, restorePurchases, syncEntitlementsSilently, syncPurchasesWithServer } from '../services/purchases';
 import { studentApi } from '../services/studentApi';
 import { triggerSelectionHaptic, triggerSuccessHaptic } from '../utils/haptics';
 import CourseHeader from '../components/course/CourseHeader';
@@ -34,12 +34,13 @@ export default function CourseDetailsScreen({ route, navigation }) {
   const [product, setProduct] = useState(null);
   const [completed, setCompleted] = useState([]);
 
-  useEffect(() => {
-    const timer = setInterval(() => setNow(Date.now()), 1000);
-    return () => clearInterval(timer);
-  }, []);
-
   const access = remainingAccess(course?.access, now + clockOffset);
+
+  useEffect(() => {
+    if (access.state !== 'active') return undefined;
+    const timer = setInterval(() => setNow(Date.now()), 60000);
+    return () => clearInterval(timer);
+  }, [access.state]);
 
   useEffect(() => {
     const uid = auth.currentUser?.uid;
@@ -72,10 +73,14 @@ export default function CourseDetailsScreen({ route, navigation }) {
     if (!pendingVerification || access.state === 'active') return undefined;
     const sub = AppState.addEventListener('change', state => {
       if (state !== 'active') return;
-      syncEntitlementsSilently().catch(() => {});
-      studentApi('/courses/' + encodeURIComponent(courseId))
-        .then(({ course: latest }) => {
-          if (latest?.access?.state === 'active') reload();
+      syncEntitlementsSilently(courseId).catch(() => {});
+      syncPurchasesWithServer(courseId)
+        .then(synced => {
+          if (synced?.active) { reload(); return; }
+          return studentApi('/courses/' + encodeURIComponent(courseId))
+            .then(({ course: latest }) => {
+              if (latest?.access?.state === 'active') reload();
+            });
         })
         .catch(() => {});
     });
@@ -130,6 +135,7 @@ export default function CourseDetailsScreen({ route, navigation }) {
     setBusy(true);
     setActionError('');
     try {
+      await syncPurchasesWithServer(courseId).catch(() => null);
       const { course: latest } = await studentApi('/courses/' + encodeURIComponent(courseId));
       if (latest.access.state === 'active') {
         setPendingVerification(false);
@@ -186,6 +192,7 @@ export default function CourseDetailsScreen({ route, navigation }) {
         return;
       }
       for (let attempt = 0; attempt < 4; attempt++) {
+        if (attempt === 1) await syncPurchasesWithServer(courseId).catch(() => null);
         const { course: latest } = await studentApi(path);
         if (latest.access.state === 'active') {
           setPendingVerification(false);
@@ -220,13 +227,38 @@ export default function CourseDetailsScreen({ route, navigation }) {
     setActionError('Course checkout is unavailable right now.');
   };
 
-  const runRestore = (targetChapter = null) =>
-    checkout(async () => {
-      const result = await restorePurchases();
-      if (!result.active) {
-        setNotice('No active store purchases were found for this account.');
+  const runRestore = async (targetChapter = null) => {
+    if (busy) return;
+    const uid = auth.currentUser?.uid;
+    setBusy(true);
+    setActionError('');
+    setNotice('');
+    try {
+      const result = await restorePurchases(courseId);
+      const latest = result?.course || (await studentApi('/courses/' + encodeURIComponent(courseId))).course;
+      if (latest?.access?.state === 'active') {
+        setPendingVerification(false);
+        setPendingTimedOut(false);
+        if (uid) await AsyncStorage.removeItem(pendingKey(uid, courseId)).catch(() => {});
+        triggerSuccessHaptic();
+        setPaywallChapter(null);
+        reload();
+        if (targetChapter) openChapter(targetChapter);
+        else setNotice('Purchases restored.');
+        return;
       }
-    }, false, targetChapter);
+      setNotice('No active store purchases were found for this account.');
+      reload();
+    } catch (e) {
+      if (e?.userCancelled || e?.purchaseKind === 'cancelled') {
+        setNotice('Restore cancelled.');
+      } else {
+        setActionError(e?.message || 'Could not restore purchases.');
+      }
+    } finally {
+      setBusy(false);
+    }
+  };
 
   const validity = course?.accessDays ?? 30;
   const chapters = React.useMemo(

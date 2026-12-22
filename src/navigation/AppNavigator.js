@@ -16,12 +16,9 @@ import SignUpScreen from '../screens/SignUpScreen';
 import ChooseNameScreen from '../screens/ChooseNameScreen';
 import HomeScreen from '../screens/HomeScreen';
 import ReviewerSignInScreen from '../screens/ReviewerSignInScreen';
-import ForumComposerScreen from '../screens/ForumComposerScreen';
-import ForumScreen from '../screens/ForumScreen';
 import CoursesScreen from '../screens/CoursesScreen';
 import ProfileScreen from '../screens/ProfileScreen';
 import SettingsScreen, { AccountSettingsScreen } from '../screens/SettingsScreen';
-import BlockedUsersScreen from '../screens/BlockedUsersScreen';
 import LegalScreen from '../screens/LegalScreen';
 import PinSetupScreen from '../screens/PinSetupScreen';
 import PinLoginScreen from '../screens/PinLoginScreen';
@@ -67,7 +64,6 @@ function MainTabs(){
             tabBarIcon:({focused, color, size}) => {
                 const icons = {
                     Home: focused ? 'home': 'home-outline',
-                    Forum: focused ? 'chatbubbles': 'chatbubbles-outline',
                     Courses: focused ? 'book' : 'book-outline',
                     Profile: focused ? 'person': 'person-outline',
                 };
@@ -76,7 +72,6 @@ function MainTabs(){
         })}
         >
             <Tab.Screen name = "Home" component = {HomeScreen} options={{ tabBarBadge: unreadCount > 0 ? (unreadCount > 99 ? '99+' : unreadCount) : undefined }}/>
-            <Tab.Screen name = "Forum" component={ForumScreen}/> 
             <Tab.Screen name = "Courses" component={CoursesScreen} options={{ title: 'Course' }}/>
             <Tab.Screen name = "Profile" component={ProfileScreen}/> 
         </Tab.Navigator>
@@ -85,9 +80,7 @@ function MainTabs(){
 
 const ProtectedMain = protectScreen(MainTabs);
 const ProtectedSettings = protectScreen(SettingsScreen);
-const ProtectedBlockedUsers = protectScreen(BlockedUsersScreen);
 const ProtectedAccount = protectScreen(AccountSettingsScreen);
-const ProtectedComposer = protectScreen(ForumComposerScreen);
 const ProtectedPdf = protectScreen(PdfViewerScreen);
 const ProtectedNotifications = protectScreen(NotificationsScreen);
 const ProtectedDetails = protectScreen(CourseDetailsScreen);
@@ -119,17 +112,10 @@ export default function AppNavigator(){
                 <Stack.Screen name="ChooseName" component={ChooseNameScreen}/>
                 <Stack.Screen name="ReviewerSignIn" component={ReviewerSignInScreen}
                     options={{ headerShown: true, title: 'Sign-in help' }}/>
-                <Stack.Screen name="ForumComposer" component={ProtectedComposer}
-                    options={({ route }) => ({
-                        headerShown: true,
-                        presentation: 'modal',
-                        title: route.params?.post ? 'Edit post' : 'New forum post',
-                    })}/>
                 <Stack.Screen name= "Main" component={ProtectedMain}/>
                 <Stack.Screen name="PinSetup" component={PinSetupScreen} />
                 <Stack.Screen name="PinLogin" component={PinLoginScreen} options={{ gestureEnabled: false }} />
                 <Stack.Screen name="Settings" component={ProtectedSettings} options={{ headerShown: true, title: 'Settings' }}/>
-                <Stack.Screen name="BlockedUsers" component={ProtectedBlockedUsers} options={{ headerShown: true, title: 'Blocked users' }}/>
                 <Stack.Screen name="Legal" component={LegalScreen} options={{ headerShown: true, title: 'Legal & policies' }}/>
                 <Stack.Screen name="AccountSettings" component={ProtectedAccount} options={{ headerShown: true, title: 'Account' }}/>
                 <Stack.Screen name="Notifications" component={ProtectedNotifications} options={{ headerShown: true, title: 'Notifications' }} />

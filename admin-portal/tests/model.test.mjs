@@ -10,7 +10,7 @@ test('chapters normalize order and summarize free vs paid counts', () => {
   assert.deepEqual(sorted.map(c => [c.id, c.order, c.isFree]), [['a', 0, true], ['b', 1, false]]);
   assert.deepEqual(chapterCounts(sorted), { free: 1, paid: 1 });
 });
-test('demo mode supports overview conversions, moderation queue actions, and tester grant audit', async () => {
+test('demo mode supports overview conversions, chapter management, and tester grant audit', async () => {
   const api = createDemoApi();
   const overview = await api('/overview');
   assert.equal(overview.publishedCourses, 1);
@@ -21,7 +21,9 @@ test('demo mode supports overview conversions, moderation queue actions, and tes
   const grants = await api('/tester-grants?includeAudit=1');
   assert.ok(grants.items.some(g => g.email === 'newtester@example.com'));
   assert.ok(grants.audit.some(a => a.action === 'tester.invite'));
-  await api('/content/hide', { method: 'POST', body: JSON.stringify({ postId: 'post-1', reportId: 'report-1', reason: 'Hide' }) });
-  const reports = await api('/reports');
-  assert.equal(reports.items[0].status, 'resolved');
+  const reordered = await api('/courses/sample-1/chapters/reorder', {
+    method: 'PUT',
+    body: JSON.stringify({ chapterIds: ['lesson-2', 'lesson-1'] }),
+  });
+  assert.deepEqual(reordered.modules.map(m => [m.id, m.order]), [['lesson-2', 0], ['lesson-1', 1]]);
 });

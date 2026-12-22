@@ -1,6 +1,7 @@
 import { Platform } from 'react-native';
 import Purchases from 'react-native-purchases';
 import { auth } from '../config/firebase';
+import { studentApi } from './studentApi';
 import { classifyPurchaseError } from '../domain/purchaseErrors.mjs';
 
 const useTestStore = Boolean(__DEV__ && process.env.EXPO_PUBLIC_APP_ENV !== 'production' && process.env.EXPO_PUBLIC_REVENUECAT_TEST_STORE_KEY);
@@ -51,11 +52,21 @@ export async function checkActiveEntitlement() {
   return hasActiveEntitlement(info);
 }
 
-export async function syncEntitlementsSilently() {
+export async function syncPurchasesWithServer(courseId = 'orange-elixirs-course') {
+  if (!auth.currentUser?.uid) return { synced: false, active: false, course: null };
+  return studentApi('/purchases/sync', { courseId });
+}
+
+export async function syncEntitlementsSilently(courseId = 'orange-elixirs-course') {
   try {
     if (!(await identifyPurchases())) return { active: false, customerInfo: null };
     const customerInfo = await Purchases.getCustomerInfo();
-    return { customerInfo, active: hasActiveEntitlement(customerInfo) };
+    const storeActive = hasActiveEntitlement(customerInfo);
+    if (storeActive) {
+      const synced = await syncPurchasesWithServer(courseId).catch(() => null);
+      if (synced?.active) return { customerInfo, active: true, course: synced.course || null };
+    }
+    return { customerInfo, active: storeActive };
   } catch {
     return { active: false, customerInfo: null };
   }
@@ -78,12 +89,16 @@ export async function fetchPass() {
   return products.find(product => product.identifier === productId) || null;
 }
 
-export async function restorePurchases() {
+export async function restorePurchases(courseId = 'orange-elixirs-course') {
   if (!(await identifyPurchases())) throw new Error('Course checkout is unavailable.');
   const customerInfo = await Purchases.restorePurchases();
+  const storeActive = hasActiveEntitlement(customerInfo);
+  const synced = await syncPurchasesWithServer(courseId).catch(() => null);
   return {
     customerInfo,
-    active: hasActiveEntitlement(customerInfo),
+    active: Boolean(synced?.active || storeActive),
+    synced: Boolean(synced?.synced),
+    course: synced?.course || null,
   };
 }
 

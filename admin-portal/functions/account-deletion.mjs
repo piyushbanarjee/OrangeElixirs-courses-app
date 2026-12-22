@@ -1,4 +1,3 @@
-import { FieldValue } from 'firebase-admin/firestore';
 import { createSign } from 'node:crypto';
 import { requireValue } from './domain.mjs';
 import { testerEmail, testerGrantRef } from './tester-grants.mjs';
@@ -115,11 +114,11 @@ export function createDeletionRequests({ db, auth, appleTokens, exchangeAppleCod
     },
     async onSignIn(identity) {
       const time = now();
-      requireRecent(identity, time);
       const marker = db.doc('account_deletions/' + identity.uid);
       return db.runTransaction(async tx => {
         const request = (await tx.get(marker)).data();
         if (!request) return { deletionCancelled: false };
+        requireRecent(identity, time);
         requireValue(request.status === 'pending' && request.deleteAfterMs > time, 'This account is being deleted.', 409);
         requireValue(identity.auth_time > request.authTime && identity.auth_time * 1000 >= Math.floor(request.requestedAtMs / 1000) * 1000,
           'Sign out and sign in again to cancel account deletion.', 401);
@@ -176,86 +175,6 @@ async function purgeAccount({ db, auth, uid, appleRefreshToken, revokeAppleToken
   if (appleRefreshToken && typeof revokeAppleToken === 'function') {
     await revokeAppleToken(appleRefreshToken);
   }
-
-  async function scrubContent(collection, isPost) {
-    const authored = await collection.where('authorUid', '==', uid).get();
-    const legacy = await Promise.all(emails.map(email => collection.where('authorEmail', '==', email).get()));
-    const records = new Map(authored.docs.map(doc => [doc.ref.path, doc]));
-    for (const snapshot of legacy) {
-      for (const doc of snapshot.docs) {
-        if (!doc.data().authorUid) records.set(doc.ref.path, doc);
-      }
-    }
-    const writer = db.bulkWriter();
-    const writes = [];
-    const del = FieldValue.delete();
-    for (const doc of records.values()) {
-      if (doc.data().official) continue;
-      writes.push(writer.update(doc.ref, {
-        authorUid: del, authorEmail: del, username: 'Deleted account', photoURL: null,
-        deleted: true, likedBy: [],
-        ...(isPost ? { title: 'Deleted post', preview: '', likes: 0 }
-          : { text: '', content: del, replyToUsername: del }),
-      }));
-    }
-    await Promise.all([...writes, writer.close()]);
-
-    for (const email of emails) {
-      const likes = await collection.where('likedBy', 'array-contains', email).get();
-      for (const doc of likes.docs) {
-        await db.runTransaction(async tx => {
-          const latest = await tx.get(doc.ref);
-          if (!latest.exists) return;
-          const likedBy = (latest.data().likedBy || []).filter(value => value !== email);
-          tx.update(doc.ref, { likedBy, ...(isPost ? { likes: likedBy.length } : {}) });
-        });
-      }
-    }
-  }
-  await scrubContent(db.collection('forum_posts'), true);
-  await scrubContent(db.collectionGroup('comments'), false);
-
-  const likeDocs = await db.collectionGroup('likes').where('uid', '==', uid).get();
-  for (const likeDoc of likeDocs.docs) {
-    const parentRef = likeDoc.ref.parent.parent;
-    await db.runTransaction(async tx => {
-      const snap = await tx.get(likeDoc.ref);
-      if (!snap.exists) return;
-      const parentSnap = parentRef ? await tx.get(parentRef) : null;
-      tx.delete(likeDoc.ref);
-      if (parentSnap?.exists) {
-        tx.update(parentRef, { likes: Math.max(0, (parentSnap.data().likes || 0) - 1) });
-      }
-    });
-  }
-
-  const reports = db.collection('reports');
-  const submitted = await reports.where('reporterUid', '==', uid).get();
-  const subjectsByUid = await reports.where('reportedUserUid', '==', uid).get();
-  const subjectsByEmail = await Promise.all(emails.map(email => reports.where('reportedUserEmail', '==', email).get()));
-  const reportWriter = db.bulkWriter();
-  const reportWrites = [];
-  for (const doc of submitted.docs) {
-    reportWrites.push(reportWriter.update(doc.ref, {
-      reporterUid: FieldValue.delete(),
-      reportedBy: FieldValue.delete(),
-      reason: '[Removed by account deletion]',
-    }));
-  }
-  const seenSubjectIds = new Set();
-  for (const snapshot of [subjectsByUid, ...subjectsByEmail]) {
-    for (const doc of snapshot.docs) {
-      if (seenSubjectIds.has(doc.id)) continue;
-      seenSubjectIds.add(doc.id);
-      reportWrites.push(reportWriter.update(doc.ref, {
-        reportedUserUid: FieldValue.delete(),
-        reportedUserEmail: FieldValue.delete(),
-        reportedUsername: FieldValue.delete(),
-        content: '',
-      }));
-    }
-  }
-  await Promise.all([...reportWrites, reportWriter.close()]);
 
   for (const email of emails) {
     const normalized = testerEmail(email);

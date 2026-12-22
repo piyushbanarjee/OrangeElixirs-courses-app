@@ -23,7 +23,7 @@ export function createPinStore({ storage, digest, randomSalt, now = Date.now }) 
       keyFor(uid);
       if (!/^\d{4}$/.test(pin)) throw new Error('Enter a four-digit PIN.');
       const salt = randomSalt();
-      await write(uid, { version: 1, salt, hash: await digest(`${salt}:${pin}`), attempts: 0, lockedUntil: 0 });
+      await write(uid, { version: 1, salt, hash: await digest(`${salt}:${pin}`), attempts: 0, lockouts: 0, lockedUntil: 0 });
     },
     async verifyPin(uid, pin) {
       const record = await read(uid);
@@ -33,14 +33,18 @@ export function createPinStore({ storage, digest, randomSalt, now = Date.now }) 
         return { success: false, retryAfterSeconds: Math.ceil((record.lockedUntil - time) / 1000) };
       }
       if (record.lockedUntil) record.attempts = 0;
+      const lockouts = Number.isInteger(record.lockouts) ? record.lockouts : 0;
       if (/^\d{4}$/.test(pin) && await digest(`${record.salt}:${pin}`) === record.hash) {
-        await write(uid, { ...record, attempts: 0, lockedUntil: 0 });
+        await write(uid, { ...record, attempts: 0, lockouts: 0, lockedUntil: 0 });
         return { success: true };
       }
       const attempts = record.attempts + 1;
-      const lockedUntil = attempts >= 5 ? time + 60000 : 0;
-      await write(uid, { ...record, attempts, lockedUntil });
-      return { success: false, retryAfterSeconds: lockedUntil ? 60 : 0 };
+      const hitLimit = attempts >= 5;
+      const nextLockouts = hitLimit ? lockouts + 1 : lockouts;
+      const lockMs = hitLimit ? Math.min(900000, 60000 * Math.pow(5, Math.min(nextLockouts - 1, 2))) : 0;
+      const lockedUntil = lockMs ? time + lockMs : 0;
+      await write(uid, { ...record, attempts, lockouts: nextLockouts, lockedUntil });
+      return { success: false, retryAfterSeconds: lockMs ? Math.ceil(lockMs / 1000) : 0 };
     },
   };
 }

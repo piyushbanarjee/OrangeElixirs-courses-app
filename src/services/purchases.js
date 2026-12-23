@@ -85,8 +85,11 @@ export async function fetchOfferings() {
 
 export async function fetchPass() {
   if (!(await identifyPurchases()) || !productId) return null;
-  const products = await Purchases.getProducts([productId], Purchases.PRODUCT_CATEGORY.NON_SUBSCRIPTION);
-  return products.find(product => product.identifier === productId) || null;
+  const subs = await Purchases.getProducts([productId], Purchases.PRODUCT_CATEGORY.SUBSCRIPTION).catch(() => []);
+  const subscriptionMatch = subs.find(product => product.identifier === productId);
+  if (subscriptionMatch) return subscriptionMatch;
+  const nonSubs = await Purchases.getProducts([productId], Purchases.PRODUCT_CATEGORY.NON_SUBSCRIPTION).catch(() => []);
+  return nonSubs.find(product => product.identifier === productId) || null;
 }
 
 export async function restorePurchases(courseId = 'orange-elixirs-course') {

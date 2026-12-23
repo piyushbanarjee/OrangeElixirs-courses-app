@@ -297,7 +297,8 @@ export function createStudentApi({
     res.json({ items: docs.map(d => {
       const p = d.data();
       return { id: d.id, courseId: p.courseId, courseTitle: p.courseTitle || 'Course', pricePaise: p.pricePaise ?? null, currency: p.currency || 'INR',
-        purchasedAt: p.purchasedAt, expiresAt: p.expiresAt, accessDays: p.accessDays, status: p.status, source: p.source, orderId: p.orderId || null };
+        purchasedAt: p.purchasedAt, expiresAt: p.expiresAt, accessDays: p.accessDays, status: p.status, source: p.source, orderId: p.orderId || null,
+        ...(typeof p.autoRenewing === 'boolean' ? { autoRenewing: p.autoRenewing } : {}) };
     }), next, serverNow: new Date(now()).toISOString() });
   }));
 
@@ -334,12 +335,18 @@ export function createStudentApi({
       const activeEntry = candidateEntries[0]?.[1] || null;
       if (activeEntry) {
         const productId = activeEntry.product_identifier;
-        const sub = subscriptions[productId] || (Array.isArray(nonSubscriptions[productId]) ? nonSubscriptions[productId].at(-1) : null) || {};
+        const subscriptionRecord = subscriptions[productId] || null;
+        const nonSubRecord = Array.isArray(nonSubscriptions[productId]) ? nonSubscriptions[productId].at(-1) : null;
+        const sub = subscriptionRecord || nonSubRecord || {};
         const store = mapRevenueCatStore(sub.store);
         const environment = sub.is_sandbox === true ? 'SANDBOX' : 'PRODUCTION';
+        const autoRenewing = subscriptionRecord
+          ? !(typeof sub.unsubscribe_detected_at === 'string' && sub.unsubscribe_detected_at.length > 0)
+          : false;
+        const billingIssue = Boolean(sub.billing_issues_detected_at);
         if (!(store === 'TEST_STORE' && environment !== 'SANDBOX')) {
-          const purchaseTime = Date.parse(activeEntry.purchase_date || sub.purchase_date) || time;
-          const transactionId = String(sub.store_transaction_id || sub.original_transaction_id || `${productId}:${activeEntry.purchase_date || purchaseTime}`);
+          const purchaseTime = Date.parse(sub.purchase_date || activeEntry.purchase_date) || time;
+          const transactionId = String(sub.store_transaction_id || sub.original_transaction_id || `${productId}:${sub.purchase_date || activeEntry.purchase_date || purchaseTime}`);
           const purchaseId = createHash('sha256').update([environment, store, transactionId].join(':')).digest('hex');
           const receiptRef = db.doc(`store_transactions/${purchaseId}`);
           const historyRef = db.doc(`users/${req.uid}/purchases/${purchaseId}`);
@@ -355,12 +362,13 @@ export function createStudentApi({
             if (receiptSnap.exists && (receiptSnap.data().uid !== req.uid || receiptSnap.data().status === 'refunded')) return;
 
             const accessDays = unlistedAppStoreSandbox ? 1 : (courseSnap.data().accessDays || 30);
-            const explicitExpiryMs = activeEntry.expires_date ? Date.parse(activeEntry.expires_date) : NaN;
+            const candidateExpiries = [sub.expires_date, sub.grace_period_expires_date, activeEntry.expires_date]
+              .map(val => (val ? Date.parse(val) : NaN))
+              .filter(ms => Number.isFinite(ms) && ms > purchaseTime);
+            const explicitExpiryMs = candidateExpiries.length ? Math.max(...candidateExpiries) : NaN;
             const expiryMs = unlistedAppStoreSandbox
-              ? purchaseTime + DAY_MS
-              : (Number.isFinite(explicitExpiryMs) && explicitExpiryMs > purchaseTime
-                ? explicitExpiryMs
-                : purchaseTime + accessDays * DAY_MS);
+              ? (Number.isFinite(explicitExpiryMs) ? Math.min(explicitExpiryMs, purchaseTime + DAY_MS) : purchaseTime + DAY_MS)
+              : (Number.isFinite(explicitExpiryMs) ? explicitExpiryMs : purchaseTime + accessDays * DAY_MS);
             if (expiryMs <= time) return;
 
             const purchasedAt = new Date(purchaseTime).toISOString();
@@ -374,7 +382,8 @@ export function createStudentApi({
               source: store,
               status: 'completed',
               environment,
-              explicitExpiry: unlistedAppStoreSandbox || (Number.isFinite(explicitExpiryMs) && explicitExpiryMs > purchaseTime),
+              explicitExpiry: unlistedAppStoreSandbox || Number.isFinite(explicitExpiryMs),
+              autoRenewing,
               pricePaise: null,
               currency: null,
             };
@@ -397,8 +406,22 @@ export function createStudentApi({
               tx.set(historyRef, record, { merge: true });
             }
             const existing = enrollmentSnap.data();
-            if (existing?.status !== 'active' || (Date.parse(existing.expiresAt) || 0) < expiryMs) {
-              tx.set(accessRef, { ...record, purchaseId, status: 'active', billingIssue: false, autoRenew: true });
+            const existingAutoRenew = typeof existing?.autoRenewing === 'boolean' ? existing.autoRenewing : existing?.autoRenew;
+            if (
+              existing?.status !== 'active' ||
+              (Date.parse(existing.expiresAt) || 0) < expiryMs ||
+              existingAutoRenew !== autoRenewing ||
+              Boolean(existing?.billingIssue) !== billingIssue
+            ) {
+              tx.set(accessRef, {
+                ...record,
+                purchaseId,
+                status: 'active',
+                billingIssue,
+                ...(sub.grace_period_expires_date ? { gracePeriodExpiresAt: sub.grace_period_expires_date } : {}),
+                autoRenewing,
+                autoRenew: autoRenewing,
+              });
             }
           });
         }

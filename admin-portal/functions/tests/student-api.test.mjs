@@ -210,9 +210,12 @@ describe('Student learning service', { skip: !process.env.FIRESTORE_EMULATOR_HOS
     const other = await as('get', '/purchases', 'bob').expect(200); assert.equal(other.body.items.length, 0);
   });
 
-  test('purchases/sync reconciles RevenueCat subscriber entitlements and refuses refunded receipts', async () => {
-    const futureIso = new Date(clock + 10 * 86400000).toISOString();
+  test('purchases/sync reconciles RevenueCat subscriptions (expires_date, unsubscribe_detected_at, grace period) and refuses refunded receipts', async () => {
+    const futureIso = new Date(clock + 15 * 86400000).toISOString();
+    const graceIso = new Date(clock + 20 * 86400000).toISOString();
     const pastPurchaseIso = new Date(clock - 1000).toISOString();
+    let unsubscribed = false;
+    let inGrace = false;
     const syncApp = createStudentApi({
       db,
       auth: { verifyIdToken: async uid => ({ uid, email_verified: true, firebase: { sign_in_provider: 'google.com' } }) },
@@ -226,14 +229,25 @@ describe('Student learning service', { skip: !process.env.FIRESTORE_EMULATOR_HOS
           return {
             subscriber: {
               entitlements: { pro: { product_identifier: 'apple_pass', purchase_date: pastPurchaseIso, expires_date: futureIso } },
-              subscriptions: { apple_pass: { store: 'app_store', is_sandbox: true, store_transaction_id: 'sbx-sync-1' } },
+              subscriptions: { apple_pass: { store: 'app_store', is_sandbox: true, store_transaction_id: 'sbx-sync-1', expires_date: futureIso } },
             },
           };
         }
         return {
           subscriber: {
             entitlements: { pro: { product_identifier: 'play_pass', purchase_date: pastPurchaseIso, expires_date: futureIso } },
-            subscriptions: { play_pass: { store: 'play_store', is_sandbox: false, store_transaction_id: 'prod-sync-1' } },
+            subscriptions: {
+              play_pass: {
+                store: 'play_store',
+                is_sandbox: false,
+                store_transaction_id: 'prod-sync-1',
+                purchase_date: pastPurchaseIso,
+                expires_date: futureIso,
+                unsubscribe_detected_at: unsubscribed ? pastPurchaseIso : null,
+                billing_issues_detected_at: inGrace ? pastPurchaseIso : null,
+                grace_period_expires_date: inGrace ? graceIso : null,
+              },
+            },
           },
         };
       },
@@ -249,6 +263,22 @@ describe('Student learning service', { skip: !process.env.FIRESTORE_EMULATOR_HOS
     const prodRes = await request(syncApp).post('/purchases/sync').set('Authorization', 'Bearer alice').send({}).expect(200);
     assert.equal(prodRes.body.active, true);
     assert.equal(prodRes.body.course.access.state, 'active');
+    assert.equal(prodRes.body.course.access.autoRenewing, true);
+    assert.equal(prodRes.body.course.access.expiresAt, futureIso);
+
+    // Cancelled subscription (unsubscribe_detected_at set) stays active until expires_date with autoRenewing: false.
+    unsubscribed = true;
+    const cancelledRes = await request(syncApp).post('/purchases/sync').set('Authorization', 'Bearer alice').send({}).expect(200);
+    assert.equal(cancelledRes.body.active, true);
+    assert.equal(cancelledRes.body.course.access.autoRenewing, false);
+    assert.equal(cancelledRes.body.course.access.expiresAt, futureIso);
+
+    // Billing issue extends expiry through grace_period_expires_date.
+    inGrace = true;
+    const graceRes = await request(syncApp).post('/purchases/sync').set('Authorization', 'Bearer alice').send({}).expect(200);
+    assert.equal(graceRes.body.active, true);
+    assert.equal(graceRes.body.course.access.billingIssue, true);
+    assert.equal(graceRes.body.course.access.expiresAt, graceIso);
 
     // H4: A refunded receipt is never resurrected by /purchases/sync.
     const { createHash } = await import('node:crypto');

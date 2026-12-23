@@ -51,6 +51,14 @@ export function courseMetadata(courseId, course, enrollment, now = Date.now()) {
       mediaVersion: mediaVersionForChapter(m.pdfUrl),
       locked: !hasChapterAccess(m, enrollment, now),
     })),
-    access: { state: accessState(enrollment, now), expiresAt: enrollment?.expiresAt || null, accessDays: enrollment?.accessDays || null },
+    access: {
+      state: accessState(enrollment, now),
+      expiresAt: enrollment?.expiresAt || null,
+      accessDays: enrollment?.accessDays || null,
+      autoRenewing: typeof enrollment?.autoRenewing === 'boolean'
+        ? enrollment.autoRenewing
+        : (typeof enrollment?.autoRenew === 'boolean' ? enrollment.autoRenew : null),
+      billingIssue: Boolean(enrollment?.billingIssue),
+    },
   };
 }

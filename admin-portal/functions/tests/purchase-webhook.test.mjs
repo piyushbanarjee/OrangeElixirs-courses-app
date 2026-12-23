@@ -128,36 +128,54 @@ test('verified pass is idempotent, stacks, gates sandbox by tester allowlist, an
     transaction_id: 'sub-1',
     app_user_id: 'sub-user',
     purchased_at_ms: rcNow,
-    expiration_at_ms: rcNow + 30 * 86400000,
+    expiration_at_ms: rcNow + 15 * 86400000,
   }), 204);
   assert.equal(records.get('users/sub-user/enrollments/course').status, 'active');
+  assert.equal(records.get('users/sub-user/enrollments/course').autoRenewing, true);
+  assert.equal(records.get('users/sub-user/enrollments/course').expiresAt, new Date(rcNow + 15 * 86400000).toISOString());
 
   assert.equal(await send({
     type: 'BILLING_ISSUE',
     transaction_id: 'sub-1',
     app_user_id: 'sub-user',
-    grace_period_expiration_at_ms: rcNow + 35 * 86400000,
+    grace_period_expiration_at_ms: rcNow + 20 * 86400000,
   }), 204);
+  assert.equal(records.get('users/sub-user/enrollments/course').status, 'active');
   assert.equal(records.get('users/sub-user/enrollments/course').billingIssue, true);
+  assert.equal(records.get('users/sub-user/enrollments/course').expiresAt, new Date(rcNow + 20 * 86400000).toISOString());
 
   assert.equal(await send({
     type: 'RENEWAL',
     transaction_id: 'sub-1',
     app_user_id: 'sub-user',
     purchased_at_ms: rcNow,
-    expiration_at_ms: rcNow + 60 * 86400000,
+    expiration_at_ms: rcNow + 45 * 86400000,
   }), 204);
   assert.equal(records.get('users/sub-user/enrollments/course').billingIssue, false);
+  assert.equal(records.get('users/sub-user/enrollments/course').autoRenewing, true);
+  assert.equal(records.get('users/sub-user/enrollments/course').expiresAt, new Date(rcNow + 45 * 86400000).toISOString());
 
   assert.equal(await send({
     type: 'CANCELLATION',
     transaction_id: 'sub-1',
     app_user_id: 'sub-user',
     cancel_reason: 'UNSUBSCRIBE',
-    expiration_at_ms: rcNow + 60 * 86400000,
+    expiration_at_ms: rcNow + 45 * 86400000,
   }), 204);
   assert.equal(records.get('users/sub-user/enrollments/course').status, 'active');
+  assert.equal(records.get('users/sub-user/enrollments/course').autoRenewing, false);
   assert.equal(records.get('users/sub-user/enrollments/course').autoRenew, false);
+  assert.equal(records.get('users/sub-user/enrollments/course').expiresAt, new Date(rcNow + 45 * 86400000).toISOString());
+
+  assert.equal(await send({
+    type: 'UNCANCELLATION',
+    transaction_id: 'sub-1',
+    app_user_id: 'sub-user',
+    purchased_at_ms: rcNow,
+    expiration_at_ms: rcNow + 45 * 86400000,
+  }), 204);
+  assert.equal(records.get('users/sub-user/enrollments/course').status, 'active');
+  assert.equal(records.get('users/sub-user/enrollments/course').autoRenewing, true);
 
   assert.equal(await send({
     type: 'EXPIRATION',
@@ -165,6 +183,24 @@ test('verified pass is idempotent, stacks, gates sandbox by tester allowlist, an
     app_user_id: 'sub-user',
   }), 204);
   assert.equal(records.get('users/sub-user/enrollments/course').status, 'expired');
+  assert.equal(records.get('users/sub-user/enrollments/course').autoRenewing, false);
+
+  assert.equal(await send({
+    type: 'CANCELLATION',
+    transaction_id: 'sub-1',
+    app_user_id: 'sub-user',
+    cancel_reason: 'CUSTOMER_SUPPORT',
+    expiration_at_ms: rcNow + 45 * 86400000,
+  }), 204);
+  assert.equal(records.get('users/sub-user/enrollments/course').status, 'refunded');
+  assert.equal(await send({
+    type: 'RENEWAL',
+    transaction_id: 'sub-1',
+    app_user_id: 'sub-user',
+    purchased_at_ms: rcNow,
+    expiration_at_ms: rcNow + 75 * 86400000,
+  }), 204);
+  assert.equal(records.get('users/sub-user/enrollments/course').status, 'refunded');
 
   assert.equal(await send({
     store: 'TEST_STORE',

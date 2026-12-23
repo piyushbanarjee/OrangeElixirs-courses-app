@@ -148,13 +148,13 @@ export function createPurchaseWebhook({ db, secret, courseId, products, environm
     }
 
     const activeProducts = resolveProducts();
-    const supported = ['INITIAL_PURCHASE', 'RENEWAL', 'NON_RENEWING_PURCHASE', 'CANCELLATION', 'EXPIRATION', 'BILLING_ISSUE', 'PRODUCT_CHANGE'];
+    const supported = ['INITIAL_PURCHASE', 'RENEWAL', 'UNCANCELLATION', 'NON_RENEWING_PURCHASE', 'CANCELLATION', 'EXPIRATION', 'BILLING_ISSUE', 'PRODUCT_CHANGE'];
     const targetProduct = type === 'PRODUCT_CHANGE' ? (newProduct || product) : product;
     if (!supported.includes(type) || !activeProducts[store] || activeProducts[store] !== targetProduct) return res.sendStatus(204);
     if (typeof transaction !== 'string' || !transaction || typeof uid !== 'string' || !VALID_UID.test(uid)) return res.sendStatus(400);
 
     const purchaseTime = event.purchased_at_ms || event.event_timestamp_ms || now();
-    const isGrantEvent = ['INITIAL_PURCHASE', 'RENEWAL', 'NON_RENEWING_PURCHASE', 'PRODUCT_CHANGE'].includes(type);
+    const isGrantEvent = ['INITIAL_PURCHASE', 'RENEWAL', 'UNCANCELLATION', 'NON_RENEWING_PURCHASE', 'PRODUCT_CHANGE'].includes(type);
     if (isGrantEvent && (!Number.isSafeInteger(purchaseTime) || purchaseTime <= 0 || purchaseTime > now() + 300000)) return res.sendStatus(400);
     const purchaseId = createHash('sha256').update([event.environment, store, transaction].join(':')).digest('hex');
     const receipt = db.doc('store_transactions/' + purchaseId);
@@ -190,10 +190,16 @@ export function createPurchaseWebhook({ db, secret, courseId, products, environm
 
         if (type === 'BILLING_ISSUE') {
           if (enrollment.exists) {
-            const graceMs = Number.isSafeInteger(event.grace_period_expiration_at_ms) ? event.grace_period_expiration_at_ms : null;
+            const existingExpiresMs = Date.parse(enrollment.data()?.expiresAt) || 0;
+            const graceMs = Number.isSafeInteger(event.grace_period_expiration_at_ms)
+              ? event.grace_period_expiration_at_ms
+              : (Number.isSafeInteger(event.expiration_at_ms) ? event.expiration_at_ms : null);
+            const extendedExpiresMs = graceMs && graceMs > existingExpiresMs ? graceMs : null;
             tx.set(access, {
+              status: 'active',
               billingIssue: true,
               ...(graceMs ? { gracePeriodExpiresAt: new Date(graceMs).toISOString() } : {}),
+              ...(extendedExpiresMs ? { expiresAt: new Date(extendedExpiresMs).toISOString() } : {}),
             }, { merge: true });
           }
           recordProcessed();
@@ -221,7 +227,7 @@ export function createPurchaseWebhook({ db, secret, courseId, products, environm
           if (previous.data()?.status === 'completed') tx.set(history, { status: 'expired' }, { merge: true });
           const recomputed = recomputeEnrollment(updatedRemaining, courseId, courseSnapshot.data().title, now());
           if (recomputed && recomputed.status === 'active') tx.set(access, recomputed);
-          else if (enrollment.exists) tx.set(access, { status: 'expired' }, { merge: true });
+          else if (enrollment.exists) tx.set(access, { status: 'expired', autoRenewing: false, autoRenew: false, billingIssue: false }, { merge: true });
           recordProcessed();
           return;
         }
@@ -229,7 +235,17 @@ export function createPurchaseWebhook({ db, secret, courseId, products, environm
         if (type === 'CANCELLATION') {
           const isAutoRenewTurnOff = Number.isSafeInteger(event.expiration_at_ms) && event.expiration_at_ms > now() && event.cancel_reason !== 'CUSTOMER_SUPPORT';
           if (isAutoRenewTurnOff) {
-            if (enrollment.exists) tx.set(access, { autoRenew: false }, { merge: true });
+            const existingExpiresMs = Date.parse(enrollment.data()?.expiresAt) || 0;
+            const targetExpiresAt = new Date(Math.max(existingExpiresMs, event.expiration_at_ms)).toISOString();
+            tx.set(access, {
+              courseId,
+              status: 'active',
+              expiresAt: targetExpiresAt,
+              autoRenewing: false,
+              autoRenew: false,
+              source: store,
+              environment: event.environment,
+            }, { merge: true });
             recordProcessed();
             return;
           }
@@ -289,30 +305,31 @@ export function createPurchaseWebhook({ db, secret, courseId, products, environm
             updatedAt: new Date(now()).toISOString(),
           }, { merge: true });
           tx.set(history, record, { merge: true });
-          tx.set(access, { ...record, purchaseId, status: expiry > now() ? 'active' : 'expired', billingIssue: false }, { merge: true });
+          tx.set(access, { ...record, purchaseId, status: expiry > now() ? 'active' : 'expired', billingIssue: false, autoRenewing: true, autoRenew: true }, { merge: true });
           recordProcessed();
           return;
         }
 
-        if (previous.exists && (type === 'NON_RENEWING_PURCHASE' || type === 'INITIAL_PURCHASE')) {
+        if (previous.exists && (type === 'NON_RENEWING_PURCHASE' || type === 'INITIAL_PURCHASE') && !Number.isSafeInteger(event.expiration_at_ms)) {
           recordProcessed();
           return;
         }
         const purchasedAt = new Date(purchaseTime).toISOString();
         const accessDays = unlistedAppStoreSandbox ? 1 : durationAtPurchase(courseSnapshot.data(), purchaseTime);
         const existing = enrollment.data();
-        const hasExplicitExpiry = !unlistedAppStoreSandbox && Number.isSafeInteger(event.expiration_at_ms) && event.expiration_at_ms > purchaseTime;
+        const hasExplicitExpiry = Number.isSafeInteger(event.expiration_at_ms) && event.expiration_at_ms > purchaseTime;
         const start = existing?.status === 'active'
           ? Math.max(Date.parse(existing.expiresAt) || 0, purchaseTime)
           : purchaseTime;
         const expiry = unlistedAppStoreSandbox
-          ? purchaseTime + DAY_MS
+          ? (hasExplicitExpiry ? Math.min(event.expiration_at_ms, purchaseTime + DAY_MS) : purchaseTime + DAY_MS)
           : (hasExplicitExpiry ? event.expiration_at_ms : start + accessDays * DAY_MS);
         const expiresAt = new Date(expiry).toISOString();
         const record = {
           courseId, courseTitle: courseSnapshot.data().title, purchasedAt, expiresAt,
           accessDays, source: store, status: 'completed', environment: event.environment,
           explicitExpiry: unlistedAppStoreSandbox || hasExplicitExpiry,
+          autoRenewing: type !== 'NON_RENEWING_PURCHASE',
           pricePaise: event.environment === 'SANDBOX' ? null : (event.currency === 'INR' && Number.isFinite(event.price_in_purchased_currency)
             ? Math.round(event.price_in_purchased_currency * 100) : null),
           currency: event.currency || null,
@@ -335,8 +352,24 @@ export function createPurchaseWebhook({ db, secret, courseId, products, environm
           tx.set(receipt, txSummary, { merge: true });
           tx.set(history, record, { merge: true });
         }
-        if (existing?.status !== 'active' || (Date.parse(existing.expiresAt) || 0) < expiry) {
-          tx.set(access, { ...record, purchaseId, status: 'active', billingIssue: false, autoRenew: true });
+        const autoRenewing = type !== 'NON_RENEWING_PURCHASE';
+        const existingExpiryMs = Date.parse(existing?.expiresAt) || 0;
+        const shouldUpdateAccess =
+          existing?.status !== 'active' ||
+          existingExpiryMs < expiry ||
+          type === 'UNCANCELLATION' ||
+          type === 'RENEWAL';
+        if (shouldUpdateAccess) {
+          const nextExpiry = type === 'UNCANCELLATION' ? Math.max(existingExpiryMs, expiry) : expiry;
+          tx.set(access, {
+            ...record,
+            expiresAt: new Date(nextExpiry).toISOString(),
+            purchaseId,
+            status: nextExpiry > now() ? 'active' : 'expired',
+            billingIssue: false,
+            autoRenewing,
+            autoRenew: autoRenewing,
+          });
         }
         recordProcessed();
       });

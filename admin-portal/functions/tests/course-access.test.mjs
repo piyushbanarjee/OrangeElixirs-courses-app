@@ -38,7 +38,13 @@ test('catalog allowlist never exposes media URLs or private fields and sorts cha
   }, null, now);
   assert.notEqual(replacedPdfMetadata.modules[0].mediaVersion, metadata.modules[0].mediaVersion);
   assert.equal(metadata.enrollmentOpen, true);
+  assert.equal(metadata.access.autoRenewing, null);
   assert.equal(courseMetadata('legacy', { modules: [] }, null, now).enrollmentOpen, false);
+  const activeSub = courseMetadata('course', { pricePaise: 200000, accessDays: 30, modules: [] }, {
+    status: 'active', expiresAt: '2026-12-01T00:00:00Z', autoRenewing: false, billingIssue: true,
+  }, now);
+  assert.equal(activeSub.access.autoRenewing, false);
+  assert.equal(activeSub.access.billingIssue, true);
 });
 test('normalizeChapters falls back to index order and defaults isFree to false', () => {
   const normalized = normalizeChapters([{ id: 'a', title: 'A' }, { id: 'b', title: 'B', isFree: true }]);

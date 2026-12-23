@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { View, Text, ScrollView, TouchableOpacity, ActivityIndicator, StyleSheet, Modal, AppState } from 'react-native';
+import { View, Text, ScrollView, TouchableOpacity, ActivityIndicator, StyleSheet, Modal, AppState, Linking } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
@@ -17,6 +17,7 @@ import { colors } from '../theme/colors';
 
 const pendingKey = (uid, courseId) => `pending_purchase:${uid}:${courseId}`;
 const PENDING_TIMEOUT_MS = 15 * 60000;
+const PRIVACY_POLICY_URL = process.env.EXPO_PUBLIC_PRIVACY_POLICY_URL || 'https://orangeelixirs.com/privacy';
 
 export default function CourseDetailsScreen({ route, navigation }) {
   const courseId = route?.params?.courseId || 'orange-elixirs-course';
@@ -273,7 +274,15 @@ export default function CourseDetailsScreen({ route, navigation }) {
   const readCount = chapters.filter(chapter => completed.includes(chapter.id)).length;
   const nextChapter = unlockedChapters.find(chapter => !completed.includes(chapter.id)) || chapters[0];
   const priceLabel = offerPkg?.product?.priceString || product?.priceString || '';
+  const priceSuffix = priceLabel ? `${priceLabel}/month` : 'Monthly';
   const canCheckout = Boolean((offerPkg || product) && course?.status === 'published');
+  const openTerms = () => {
+    setPaywallChapter(null);
+    navigation.navigate('Legal');
+  };
+  const openPrivacy = () => {
+    Linking.openURL(PRIVACY_POLICY_URL).catch(() => openTerms());
+  };
 
   const handleChapterPress = useCallback(chapter => {
     if (isUnlocked(chapter)) {
@@ -318,9 +327,9 @@ export default function CourseDetailsScreen({ route, navigation }) {
 
           {access.state !== 'active' && (
             <View style={styles.card}>
-              <Text style={styles.access}>{validity}-day course pass</Text>
+              <Text style={styles.access}>Monthly subscription · {priceSuffix}</Text>
               <Text style={styles.description}>
-                One payment gives you {validity} days of reading access to every paid chapter.
+                Subscribe for {priceLabel ? `${priceLabel}/month` : 'monthly access'} to unlock every paid chapter. Auto-renews monthly unless cancelled at least 24 hours before renewal. Manage or cancel anytime in Google Play or App Store settings.
               </Text>
               {canCheckout ? (
                 <>
@@ -335,7 +344,7 @@ export default function CourseDetailsScreen({ route, navigation }) {
                         ? 'Checking with the store…'
                         : pendingVerification && !pendingTimedOut
                           ? 'Checking with the store…'
-                          : `Buy ${validity} days · ${priceLabel}`}
+                          : `Subscribe · ${priceSuffix}`}
                     </Text>
                   </TouchableOpacity>
                   <TouchableOpacity accessibilityRole="button" disabled={busy} style={styles.back} onPress={() => runRestore()}>
@@ -354,6 +363,15 @@ export default function CourseDetailsScreen({ route, navigation }) {
                   <Text style={styles.backText}>Reset pending purchase</Text>
                 </TouchableOpacity>
               )}
+              <View style={styles.legalLinksRow}>
+                <TouchableOpacity accessibilityRole="link" onPress={openTerms} style={styles.legalLinkButton}>
+                  <Text style={styles.legalLinkText}>Terms of Use</Text>
+                </TouchableOpacity>
+                <Text style={styles.legalDot}>·</Text>
+                <TouchableOpacity accessibilityRole="link" onPress={openPrivacy} style={styles.legalLinkButton}>
+                  <Text style={styles.legalLinkText}>Privacy Policy</Text>
+                </TouchableOpacity>
+              </View>
               {actionError ? <Text style={styles.error}>{actionError}</Text> : null}
             </View>
           )}
@@ -400,7 +418,10 @@ export default function CourseDetailsScreen({ route, navigation }) {
             </View>
             <Text accessibilityRole="header" style={styles.paywallTitle}>Unlock “{paywallChapter?.title}”</Text>
             <Text style={styles.description}>
-              Get {validity} days of full access to every paid chapter in {course?.title || 'this course'}.
+              Get full access to every paid chapter in {course?.title || 'this course'} for {priceLabel ? `${priceLabel}/month` : 'a monthly subscription'}.
+            </Text>
+            <Text style={styles.muted}>
+              Payment is charged to your store account at confirmation. Auto-renews monthly unless cancelled at least 24 hours before the current period ends. Manage or cancel anytime in Google Play or App Store settings.
             </Text>
             {!!notice && <Text style={styles.notice}>{notice}</Text>}
             {!!actionError && <Text style={styles.error}>{actionError}</Text>}
@@ -416,7 +437,7 @@ export default function CourseDetailsScreen({ route, navigation }) {
                     <ActivityIndicator color={colors.bgCard}/>
                   ) : (
                     <Text style={styles.buttonText}>
-                      {pendingVerification && !pendingTimedOut ? 'Checking with the store…' : `Unlock Course · ${priceLabel}`}
+                      {pendingVerification && !pendingTimedOut ? 'Checking with the store…' : `Subscribe · ${priceSuffix}`}
                     </Text>
                   )}
                 </TouchableOpacity>
@@ -432,6 +453,15 @@ export default function CourseDetailsScreen({ route, navigation }) {
             ) : (
               <Text style={styles.muted}>Store checkout is not configured in this build yet.</Text>
             )}
+            <View style={styles.legalLinksRow}>
+              <TouchableOpacity accessibilityRole="link" onPress={openTerms} style={styles.legalLinkButton}>
+                <Text style={styles.legalLinkText}>Terms of Use</Text>
+              </TouchableOpacity>
+              <Text style={styles.legalDot}>·</Text>
+              <TouchableOpacity accessibilityRole="link" onPress={openPrivacy} style={styles.legalLinkButton}>
+                <Text style={styles.legalLinkText}>Privacy Policy</Text>
+              </TouchableOpacity>
+            </View>
             {pendingVerification && (
               <TouchableOpacity accessibilityRole="button" disabled={busy} style={styles.restoreButton} onPress={() => verifyPending(paywallChapter)}>
                 <Text style={styles.backText}>Refresh access</Text>
@@ -471,4 +501,8 @@ const styles = StyleSheet.create({
   closeBtn: { minWidth: 44, minHeight: 44, alignItems: 'center', justifyContent: 'center' },
   paywallTitle: { fontSize: 20, fontWeight: '700', color: colors.textPrimary },
   restoreButton: { minHeight: 44, alignItems: 'center', justifyContent: 'center', marginTop: 6 },
+  legalLinksRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 10, marginTop: 6 },
+  legalLinkButton: { minHeight: 44, justifyContent: 'center', paddingHorizontal: 4 },
+  legalLinkText: { color: colors.textSecondary, fontSize: 13, fontWeight: '600', textDecorationLine: 'underline' },
+  legalDot: { color: colors.textMuted, fontSize: 13 },
 });

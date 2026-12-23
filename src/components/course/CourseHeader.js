@@ -16,7 +16,13 @@ export default function CourseHeader({ course, chapterCount, freeCount, access }
         <View style={styles.accessPill}>
           <Ionicons name="time-outline" size={16} color={colors.brandPrimary}/>
           <Text style={styles.accessPillText}>
-            {access.label}{course.access?.expiresAt ? ' · Ends ' + new Date(course.access.expiresAt).toLocaleDateString() : ''}
+            {course.access?.expiresAt
+              ? (course.access?.billingIssue
+                ? `Billing issue · Ends on ${new Date(course.access.expiresAt).toLocaleDateString()}`
+                : course.access?.autoRenewing === true
+                  ? `${access.label} · Renews on ${new Date(course.access.expiresAt).toLocaleDateString()}`
+                  : `${access.label} · Ends on ${new Date(course.access.expiresAt).toLocaleDateString()}`)
+              : access.label}
           </Text>
         </View>
       )}

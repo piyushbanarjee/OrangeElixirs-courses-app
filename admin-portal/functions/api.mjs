@@ -107,6 +107,36 @@ export function createApi({ db, auth, storage, allowedOrigins = [], chapterCours
     });
     res.json({ ok: true });
   }));
+  app.get('/sandbox-testers', route(async (req, res) => {
+    assertRole(req.actor, true);
+    res.json(await page('sandbox_testers', req.query.cursor));
+  }));
+  app.post('/sandbox-testers', route(async (req, res) => {
+    const uid = id(req.body.uid);
+    const note = plainText(req.body.note || '', 'Note', 200, false);
+    const ref = db.doc(`sandbox_testers/${uid}`);
+    const saved = await commit(req.actor, true, 'sandbox_tester.add', uid, async tx => {
+      const record = {
+        uid,
+        allowed: true,
+        ...(note ? { note } : {}),
+        addedBy: req.actor.uid,
+        createdAt: new Date().toISOString(),
+      };
+      tx.set(ref, record);
+      return record;
+    });
+    res.status(201).json({ ok: true, item: saved });
+  }));
+  app.delete('/sandbox-testers/:uid', route(async (req, res) => {
+    const uid = id(req.params.uid);
+    const ref = db.doc(`sandbox_testers/${uid}`);
+    await commit(req.actor, true, 'sandbox_tester.remove', uid, async tx => {
+      requireValue((await tx.get(ref)).exists, 'Sandbox tester not found.', 404);
+      tx.delete(ref);
+    });
+    res.json({ ok: true });
+  }));
   app.get('/overview', route(async (req, res) => {
     const collections = ['users', 'courses'];
     const [counts, coursesSnap, conversionsSnap] = await Promise.all([
@@ -334,6 +364,61 @@ export function createApi({ db, auth, storage, allowedOrigins = [], chapterCours
     });
     res.json({ ok: true });
   }));
+  const buildAndPublishBundle = async () => {
+    if (typeof storage?.uploadPublicBundle !== 'function') return null;
+    const [contentSnaps, announcementsSnap, legalMetaSnaps] = await Promise.all([
+      Promise.all(APP_CONTENT_KEYS.map(key => db.doc(`app_content/${key}`).get())),
+      db.collection('announcements').where('status', '==', 'published').orderBy('publishedAt', 'desc').limit(20).get(),
+      Promise.all(LEGAL_DOC_TYPES.map(type => db.doc(`legal_docs/${type}`).get())),
+    ]);
+    const content = {};
+    APP_CONTENT_KEYS.forEach((key, index) => {
+      const snap = contentSnaps[index];
+      const data = snap.exists ? snap.data() : null;
+      if (data?.status === 'published') {
+        content[key] = {
+          title: data.title || '',
+          body: data.body || '',
+          revision: data.revision || 0,
+          publishedAt: data.publishedAt || null,
+        };
+      }
+    });
+    const announcements = announcementsSnap.docs.map(d => {
+      const a = d.data();
+      return {
+        id: d.id,
+        title: a.title || '',
+        body: a.body || '',
+        publishedAt: a.publishedAt || null,
+        ...(a.legalType ? { legalType: a.legalType, legalVersion: a.legalVersion } : {}),
+      };
+    });
+    const legal = {};
+    const versionSnaps = await Promise.all(LEGAL_DOC_TYPES.map((type, index) => {
+      const meta = legalMetaSnaps[index].exists ? legalMetaSnaps[index].data() : null;
+      return meta?.latestVersion > 0 ? db.doc(`legal_docs/${type}/versions/${meta.latestVersion}`).get() : Promise.resolve(null);
+    }));
+    LEGAL_DOC_TYPES.forEach((type, index) => {
+      const snap = versionSnaps[index];
+      if (snap?.exists) {
+        const v = snap.data();
+        legal[type] = {
+          type,
+          version: v.version,
+          title: v.title || '',
+          body: v.body || '',
+          changeSummary: v.changeSummary || '',
+          material: Boolean(v.material),
+          effectiveAt: v.effectiveAt || v.publishedAt || null,
+          publishedAt: v.publishedAt || null,
+        };
+      }
+    });
+    const bundle = { generatedAt: new Date().toISOString(), content, announcements, legal };
+    return storage.uploadPublicBundle(bundle);
+  };
+
   app.get('/app-content', route(async (req, res) => {
     assertRole(req.actor, true);
     const snaps = await Promise.all(APP_CONTENT_KEYS.map(key => db.doc(`app_content/${key}`).get()));
@@ -383,7 +468,8 @@ export function createApi({ db, auth, storage, allowedOrigins = [], chapterCours
       tx.set(ref, next);
       return next;
     });
-    res.json({ ok: true, item: saved });
+    const bundle = mode === 'publish' ? await buildAndPublishBundle() : null;
+    res.json({ ok: true, item: saved, ...(bundle ? { bundle } : {}) });
   }));
 
   app.get('/announcements', route(async (req, res) => {
@@ -412,7 +498,8 @@ export function createApi({ db, auth, storage, allowedOrigins = [], chapterCours
       tx.create(ref, next);
       return next;
     });
-    res.status(201).json({ ok: true, item: saved });
+    const bundle = mode === 'publish' ? await buildAndPublishBundle() : null;
+    res.status(201).json({ ok: true, item: saved, ...(bundle ? { bundle } : {}) });
   }));
 
   app.put('/announcements/:id', route(async (req, res) => {
@@ -440,7 +527,8 @@ export function createApi({ db, auth, storage, allowedOrigins = [], chapterCours
       tx.set(ref, next);
       return next;
     });
-    res.json({ ok: true, item: saved });
+    const bundle = mode === 'publish' ? await buildAndPublishBundle() : null;
+    res.json({ ok: true, item: saved, ...(bundle ? { bundle } : {}) });
   }));
 
   app.get('/legal-docs', route(async (req, res) => {
@@ -495,6 +583,14 @@ export function createApi({ db, auth, storage, allowedOrigins = [], chapterCours
     requireValue(LEGAL_DOC_TYPES.includes(type), 'Unknown legal document type.');
     const title = plainText(req.body.title, 'Title', 160);
     const body = plainText(req.body.body, 'Document text', 20000);
+    const changeSummary = plainText(req.body.changeSummary || '', 'Change summary', 500, false);
+    const material = Boolean(req.body.material);
+    let effectiveAtInput = '';
+    if (typeof req.body.effectiveAt === 'string' && req.body.effectiveAt.trim()) {
+      const parsedMs = Date.parse(req.body.effectiveAt.trim());
+      requireValue(Number.isFinite(parsedMs), 'Enter a valid effective date.');
+      effectiveAtInput = new Date(parsedMs).toISOString();
+    }
     const ref = db.doc(`legal_docs/${type}`);
     const announcementRef = db.collection('announcements').doc();
     const published = await commit(req.actor, true, 'legal.publish', type, async tx => {
@@ -508,11 +604,15 @@ export function createApi({ db, auth, storage, allowedOrigins = [], chapterCours
       const existingVersion = await tx.get(versionRef);
       requireValue(!existingVersion.exists, 'Legal version already exists and cannot be overwritten.', 409);
       const nowIso = new Date().toISOString();
+      const effectiveAt = effectiveAtInput || nowIso;
       const versionDoc = {
         type,
         version: nextVersion,
         title,
         body,
+        changeSummary,
+        material,
+        effectiveAt,
         publishedAt: nowIso,
         publishedBy: req.actor.uid,
       };
@@ -529,18 +629,21 @@ export function createApi({ db, auth, storage, allowedOrigins = [], chapterCours
       tx.create(announcementRef, {
         id: announcementRef.id,
         title: `${title} updated (v${nextVersion})`,
-        body: `A new version (v${nextVersion}) of ${title} has been published.`,
+        body: changeSummary || `A new version (v${nextVersion}) of ${title} has been published.`,
         status: 'published',
         revision: 1,
         legalType: type,
         legalVersion: nextVersion,
+        material,
+        effectiveAt,
         createdAt: nowIso,
         publishedAt: nowIso,
         updatedAt: nowIso,
       });
       return { version: versionDoc, announcementId: announcementRef.id };
     });
-    res.status(201).json({ ok: true, ...published });
+    const bundle = await buildAndPublishBundle();
+    res.status(201).json({ ok: true, ...published, ...(bundle ? { bundle } : {}) });
   }));
 
   app.post('/media/pdf', route(async (req, res) => { assertRole(req.actor, true); res.status(201).json(await storage.uploadPdf(req.body.base64)); }));

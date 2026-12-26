@@ -30,5 +30,17 @@ export function createChapterStorage(bucket, now = Date.now) {
       const [url] = await bucket.file(path).getSignedUrl({ version: 'v4', action: 'read', expires });
       return { url, expiresAt: new Date(expires).toISOString() };
     },
+    async uploadPublicBundle(payload) {
+      const path = 'public/content-bundle.json';
+      const bytes = Buffer.from(JSON.stringify(payload), 'utf8');
+      await bucket.file(path).save(bytes, {
+        resumable: false,
+        metadata: {
+          contentType: 'application/json; charset=utf-8',
+          cacheControl: 'public, max-age=300',
+        },
+      });
+      return { bundleUrl: prefix + path, cacheControl: 'public, max-age=300' };
+    },
   };
 }

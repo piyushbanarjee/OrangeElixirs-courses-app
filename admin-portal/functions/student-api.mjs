@@ -37,6 +37,7 @@ export function createStudentApi({
   revenueCatEntitlementId = '',
   storeProducts = {},
   fetchRevenueCatSubscriber = null,
+  hotDocCacheTtlMs = 60000,
   now = Date.now,
   logger = console,
 }) {
@@ -87,9 +88,20 @@ export function createStudentApi({
   const route = fn => (req, res, next) => Promise.resolve(fn(req, res)).catch(next);
   const enrollmentRef = (uid, courseId) => db.doc(`users/${uid}/enrollments/${courseId}`);
 
+  const hotDocCache = new Map();
+  const getHotDoc = async path => {
+    if (hotDocCacheTtlMs <= 0) return db.doc(path).get();
+    const time = now();
+    const cached = hotDocCache.get(path);
+    if (cached && time - cached.savedAt < hotDocCacheTtlMs) return cached.snap;
+    const snap = await db.doc(path).get();
+    hotDocCache.set(path, { snap, savedAt: time });
+    return snap;
+  };
+
   const loadCourse = async (uid, courseId, grant, email) => {
     requireValue(!chapterCourseId || courseId === chapterCourseId, 'This course is unavailable.', 404);
-    const [course, enrollment] = await Promise.all([db.doc(`courses/${id(courseId)}`).get(), enrollmentRef(uid, courseId).get()]);
+    const [course, enrollment] = await Promise.all([getHotDoc(`courses/${id(courseId)}`), enrollmentRef(uid, courseId).get()]);
     requireValue(course.exists, 'This course is no longer available.', 404);
     const data = course.data();
     if (grant) {
@@ -142,16 +154,26 @@ export function createStudentApi({
       const email = req.identity.email ? req.identity.email.toLowerCase() : null;
       const tag = existing?.tag || userTagForUid(req.uid);
       const displayName = existing?.displayName ? safeName(existing.displayName) : safeName(req.identity.name);
-      tx.set(userRef, {
-        uid: req.uid,
-        ...(email ? { email } : {}),
-        displayName,
-        tag,
-        photoURL: req.identity.picture ?? existing?.photoURL ?? null,
-        ...(!snap.exists ? { role: 'user' } : {}),
-        updatedAt: new Date(time).toISOString(),
-      }, { merge: true });
-      return { tag, displayName };
+      const photoURL = req.identity.picture ?? existing?.photoURL ?? null;
+      const unchanged =
+        snap.exists &&
+        existing.uid === req.uid &&
+        (existing.email ?? null) === email &&
+        existing.displayName === displayName &&
+        existing.tag === tag &&
+        (existing.photoURL ?? null) === photoURL;
+      if (!unchanged) {
+        tx.set(userRef, {
+          uid: req.uid,
+          ...(email ? { email } : {}),
+          displayName,
+          tag,
+          photoURL,
+          ...(!snap.exists ? { role: 'user' } : {}),
+          updatedAt: new Date(time).toISOString(),
+        }, { merge: true });
+      }
+      return { tag, displayName, profileWritten: !unchanged };
     });
     res.json({ ...result, ...saved });
   }));
@@ -440,9 +462,9 @@ export function createStudentApi({
 
   app.get('/content/bundle', route(async (req, res) => {
     const [contentSnaps, announcementsSnap, legalSnaps] = await Promise.all([
-      Promise.all(APP_CONTENT_KEYS.map(key => db.doc(`app_content/${key}`).get())),
+      Promise.all(APP_CONTENT_KEYS.map(key => getHotDoc(`app_content/${key}`))),
       db.collection('announcements').where('status', '==', 'published').orderBy('publishedAt', 'desc').limit(20).get(),
-      Promise.all(LEGAL_DOC_TYPES.map(type => db.doc(`legal_docs/${type}`).get())),
+      Promise.all(LEGAL_DOC_TYPES.map(type => getHotDoc(`legal_docs/${type}`))),
     ]);
     const content = {};
     APP_CONTENT_KEYS.forEach((key, index) => {
@@ -479,7 +501,7 @@ export function createStudentApi({
 
   app.get('/legal/status', route(async (req, res) => {
     const [legalSnaps, consentSnaps] = await Promise.all([
-      Promise.all(LEGAL_DOC_TYPES.map(type => db.doc(`legal_docs/${type}`).get())),
+      Promise.all(LEGAL_DOC_TYPES.map(type => getHotDoc(`legal_docs/${type}`))),
       Promise.all(LEGAL_DOC_TYPES.map(type => db.doc(`users/${req.uid}/consents/${type}`).get())),
     ]);
     const items = LEGAL_DOC_TYPES.map((type, index) => {

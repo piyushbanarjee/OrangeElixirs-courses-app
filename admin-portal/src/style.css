@@ -18,7 +18,7 @@
 .badge.free { color: #366929; background: #e8f4e3; text-transform: uppercase; letter-spacing: .04em; font-weight: 700; }
 .badge.paid { color: #9e471a; background: #fdeee4; text-transform: uppercase; letter-spacing: .04em; font-weight: 700; }
 .chapter-summary { font-size: 12px; color: var(--muted); margin-top: 4px; }
-.chapter-toggle { font-size: 11px; padding: 6px 10px; min-height: 30px; border-radius: 6px; border: 1px solid #dedfd7; background: #fff; font-weight: 600; }
+.chapter-toggle { font-size: 12px; padding: 6px 10px; min-height: 30px; border-radius: 6px; border: 1px solid #dedfd7; background: #fff; font-weight: 600; }
 .chapter-toggle:hover { background: #f7f8f3; }
 .lesson-editor[draggable="true"] { cursor: grab; }
 .lesson-editor.dragging { opacity: .55; border-color: var(--orange); }

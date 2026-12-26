@@ -4,5 +4,9 @@ service firebase.storage {
     match /chapters/{file} {
       allow read, write: if false;
     }
+    match /public/content-bundle.json {
+      allow read: if true;
+      allow write: if false;
+    }
   }
 }

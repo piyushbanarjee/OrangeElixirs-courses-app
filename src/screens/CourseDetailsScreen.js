@@ -1,10 +1,10 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { View, Text, ScrollView, TouchableOpacity, ActivityIndicator, StyleSheet, Modal, AppState, Linking } from 'react-native';
+import { View, Text, ScrollView, TouchableOpacity, ActivityIndicator, StyleSheet, Modal, AppState, Linking, Platform } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useFocusEffect } from '@react-navigation/native';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
-import { doc, onSnapshot } from 'firebase/firestore';
+import { doc, getDoc } from 'firebase/firestore';
 import { auth, db } from '../config/firebase';
 import { useCourse } from '../hooks/useCourse';
 import { remainingAccess } from '../domain/learning.mjs';
@@ -19,6 +19,11 @@ import { colors } from '../theme/colors';
 const pendingKey = (uid, courseId) => `pending_purchase:${uid}:${courseId}`;
 const PENDING_TIMEOUT_MS = 15 * 60000;
 const PRIVACY_POLICY_URL = process.env.EXPO_PUBLIC_PRIVACY_POLICY_URL || 'https://orangeelixirs.com/privacy';
+const MANAGE_SUBSCRIPTION_URL = Platform.select({
+  ios: 'https://apps.apple.com/account/subscriptions',
+  android: 'https://play.google.com/store/account/subscriptions',
+  default: 'https://play.google.com/store/account/subscriptions',
+});
 
 export default function CourseDetailsScreen({ route, navigation }) {
   const courseId = route?.params?.courseId || 'orange-elixirs-course';
@@ -99,15 +104,17 @@ export default function CourseDetailsScreen({ route, navigation }) {
     if (uid) await AsyncStorage.removeItem(pendingKey(uid, courseId)).catch(() => {});
   };
 
-  useEffect(() => {
-    const uid = auth.currentUser?.uid;
-    if (!course || !uid) return undefined;
-    return onSnapshot(
-      doc(db, 'users', uid, 'user_progress', courseId),
-      snapshot => setCompleted(snapshot.data()?.completedModuleIds || []),
-      () => setCompleted([]),
-    );
-  }, [course?.id, courseId]);
+  useFocusEffect(
+    useCallback(() => {
+      const uid = auth.currentUser?.uid;
+      if (!course || !uid) return undefined;
+      let alive = true;
+      getDoc(doc(db, 'users', uid, 'user_progress', courseId))
+        .then(snapshot => { if (alive) setCompleted(snapshot.data()?.completedModuleIds || []); })
+        .catch(() => { if (alive) setCompleted([]); });
+      return () => { alive = false; };
+    }, [course?.id, courseId]),
+  );
 
   useFocusEffect(
     useCallback(() => {
@@ -315,6 +322,9 @@ export default function CourseDetailsScreen({ route, navigation }) {
   const openPrivacy = () => {
     Linking.openURL(PRIVACY_POLICY_URL).catch(() => openTerms());
   };
+  const openManageSubscription = () => {
+    Linking.openURL(MANAGE_SUBSCRIPTION_URL).catch(() => {});
+  };
 
   const handleChapterPress = useCallback(chapter => {
     if (isUnlocked(chapter)) {
@@ -379,9 +389,15 @@ export default function CourseDetailsScreen({ route, navigation }) {
                           : `Subscribe · ${priceSuffix}`}
                     </Text>
                   </TouchableOpacity>
-                  <TouchableOpacity accessibilityRole="button" disabled={busy} style={styles.back} onPress={() => runRestore()}>
-                    <Text style={styles.backText}>Restore purchases</Text>
-                  </TouchableOpacity>
+                  <View style={styles.restoreRow}>
+                    <TouchableOpacity accessibilityRole="button" disabled={busy} style={styles.inlineLink} onPress={() => runRestore()}>
+                      <Text style={styles.backText}>Restore purchases</Text>
+                    </TouchableOpacity>
+                    <Text style={styles.legalDot}>·</Text>
+                    <TouchableOpacity accessibilityRole="link" style={styles.inlineLink} onPress={openManageSubscription}>
+                      <Text style={styles.backText}>Manage subscription</Text>
+                    </TouchableOpacity>
+                  </View>
                 </>
               ) : (
                 <Text style={styles.muted}>Checkout is currently unavailable.</Text>
@@ -475,14 +491,20 @@ export default function CourseDetailsScreen({ route, navigation }) {
                     </Text>
                   )}
                 </TouchableOpacity>
-                <TouchableOpacity
-                  accessibilityRole="button"
-                  disabled={busy}
-                  style={styles.restoreButton}
-                  onPress={() => runRestore(paywallChapter)}
-                >
-                  <Text style={styles.backText}>Restore purchases</Text>
-                </TouchableOpacity>
+                <View style={styles.restoreRow}>
+                  <TouchableOpacity
+                    accessibilityRole="button"
+                    disabled={busy}
+                    style={styles.inlineLink}
+                    onPress={() => runRestore(paywallChapter)}
+                  >
+                    <Text style={styles.backText}>Restore purchases</Text>
+                  </TouchableOpacity>
+                  <Text style={styles.legalDot}>·</Text>
+                  <TouchableOpacity accessibilityRole="link" style={styles.inlineLink} onPress={openManageSubscription}>
+                    <Text style={styles.backText}>Manage subscription</Text>
+                  </TouchableOpacity>
+                </View>
               </>
             ) : (
               <Text style={styles.muted}>Store checkout is not configured in this build yet.</Text>
@@ -535,6 +557,8 @@ const styles = StyleSheet.create({
   closeBtn: { minWidth: 44, minHeight: 44, alignItems: 'center', justifyContent: 'center' },
   paywallTitle: { fontSize: 20, fontWeight: '700', color: colors.textPrimary },
   restoreButton: { minHeight: 44, alignItems: 'center', justifyContent: 'center', marginTop: 6 },
+  restoreRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', flexWrap: 'wrap', gap: 10, marginTop: 6 },
+  inlineLink: { minHeight: 44, justifyContent: 'center', paddingHorizontal: 4 },
   legalLinksRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 10, marginTop: 6 },
   legalLinkButton: { minHeight: 44, justifyContent: 'center', paddingHorizontal: 4 },
   legalLinkText: { color: colors.textSecondary, fontSize: 13, fontWeight: '600', textDecorationLine: 'underline' },

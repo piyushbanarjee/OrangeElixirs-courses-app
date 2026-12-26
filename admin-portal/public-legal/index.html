@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8"/>
+  <meta name="viewport" content="width=device-width, initial-scale=1"/>
+  <title>Orange Elixirs — Policies</title>
+  <style>
+    body{font-family:system-ui,-apple-system,sans-serif;max-width:720px;margin:40px auto;padding:0 20px;line-height:1.65;color:#252824;background:#fafaf8}
+    nav{display:flex;gap:16px;flex-wrap:wrap;margin-bottom:24px;border-bottom:1px solid #e9eae4;padding-bottom:12px}
+    nav a{color:#c95018;text-decoration:none;font-weight:600}
+    h1{margin:0 0 8px}
+    .meta{color:#5f6659;font-size:13px;margin-bottom:20px}
+    .body{white-space:pre-wrap;overflow-wrap:anywhere}
+  </style>
+</head>
+<body>
+  <nav>
+    <a href="/privacy">Privacy</a>
+    <a href="/terms">Terms</a>
+    <a href="/refund">Refund</a>
+    <a href="/disclaimer">Disclaimer</a>
+  </nav>
+  <main id="app"><p>Loading document…</p></main>
+  <script>
+    (async () => {
+      const app = document.getElementById('app');
+      const slug = location.pathname.replace(/^\/+|\/+$/g, '').toLowerCase() || 'privacy';
+      const allowed = ['privacy', 'terms', 'refund', 'disclaimer'];
+      if (!allowed.includes(slug)) {
+        app.innerHTML = '<h1>Not found</h1><p>Select a document from the navigation above.</p>';
+        return;
+      }
+      const bundleUrl = 'https://storage.googleapis.com/orange-elixirs.firebasestorage.app/public/content-bundle.json';
+      try {
+        const res = await fetch(bundleUrl, { cache: 'default' });
+        if (!res.ok) throw new Error('Unavailable');
+        const data = await res.json();
+        const doc = data?.legal?.[slug];
+        if (!doc) {
+          app.textContent = 'No published version is available yet.';
+          return;
+        }
+        const h1 = document.createElement('h1');
+        h1.textContent = doc.title || slug.toUpperCase();
+        const meta = document.createElement('div');
+        meta.className = 'meta';
+        meta.textContent = 'Version ' + doc.version + (doc.effectiveAt ? ' · Effective ' + new Date(doc.effectiveAt).toLocaleDateString() : '');
+        const body = document.createElement('div');
+        body.className = 'body';
+        body.textContent = doc.body || '';
+        app.replaceChildren(h1, meta, body);
+      } catch {
+        app.textContent = 'Could not load document. Please try again later.';
+      }
+    })();
+  </script>
+</body>
+</html>

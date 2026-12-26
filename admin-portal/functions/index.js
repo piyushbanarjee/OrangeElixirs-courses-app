@@ -51,6 +51,7 @@ const lazyStorage = {
   uploadPdf: base64 => getChapterStorage().uploadPdf(base64),
   ownsPdf: value => getChapterStorage().ownsPdf(value),
   signMedia: (path, expiresAt) => getChapterStorage().signMedia(path, expiresAt),
+  uploadPublicBundle: payload => getChapterStorage().uploadPublicBundle(payload),
 };
 
 const getStoreProducts = () => ({

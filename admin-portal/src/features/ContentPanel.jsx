@@ -33,6 +33,9 @@ export default function ContentPanel({ request, run, pending }) {
   const [selectedLegal, setSelectedLegal] = useState('terms');
   const [title, setTitle] = useState('');
   const [body, setBody] = useState('');
+  const [changeSummary, setChangeSummary] = useState('');
+  const [material, setMaterial] = useState(false);
+  const [effectiveAt, setEffectiveAt] = useState('');
   const [editingAnnouncement, setEditingAnnouncement] = useState(null);
   const [preview, setPreview] = useState(false);
   const [loading, setLoading] = useState(true);
@@ -69,6 +72,9 @@ export default function ContentPanel({ request, run, pending }) {
       const item = legalItems.find(i => i.type === selectedLegal);
       setTitle(item?.draftTitle ?? '');
       setBody(item?.draftBody ?? '');
+      setChangeSummary('');
+      setMaterial(false);
+      setEffectiveAt('');
     } else {
       setTitle(editingAnnouncement?.title ?? '');
       setBody(editingAnnouncement?.body ?? '');
@@ -126,6 +132,9 @@ export default function ContentPanel({ request, run, pending }) {
       () => request(`/legal-docs/${selectedLegal}/publish`, json('POST', {
         title,
         body,
+        changeSummary,
+        material,
+        ...(effectiveAt ? { effectiveAt } : {}),
         expectedRevision: currentLegal.revision || 0,
       })),
       'New immutable legal version published and announced.',
@@ -219,8 +228,26 @@ export default function ContentPanel({ request, run, pending }) {
                   onChange={e => setBody(e.target.value)}
                 />
               </Field>
+              {tab === 'legal-docs' && (
+                <>
+                  <Field label="Change summary" hint="Plain text, max 500 characters.">
+                    <input maxLength={500} value={changeSummary} placeholder="Briefly describe what changed" onChange={e => setChangeSummary(e.target.value)}/>
+                  </Field>
+                  <Field label="Effective date (optional)">
+                    <input type="date" value={effectiveAt} onChange={e => setEffectiveAt(e.target.value)}/>
+                  </Field>
+                  <label style={{ display: 'flex', alignItems: 'center', gap: 10, cursor: 'pointer', minHeight: 44 }}>
+                    <input type="checkbox" style={{ width: 'auto' }} checked={material} onChange={e => setMaterial(e.target.checked)}/>
+                    <span>Mark as a material change (requires renewed consent)</span>
+                  </label>
+                </>
+              )}
             </>
           )}
+
+          <div className="gentle-note" style={{ marginTop: 0 }}>
+            <p><strong>Reminder:</strong> If data collection changed, update the Play Data Safety form and Apple Privacy labels.</p>
+          </div>
 
           <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
             {tab === 'app-content' && (

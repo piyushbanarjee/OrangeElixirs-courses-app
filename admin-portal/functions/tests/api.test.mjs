@@ -6,7 +6,7 @@ import { getFirestore } from 'firebase-admin/firestore';
 import { createApi } from '../api.mjs';
 
 describe('Admin API authorization and transactions', { skip: !process.env.FIRESTORE_EMULATOR_HOST }, () => {
-  let instance, db, app, infoLogs;
+  let instance, db, app, infoLogs, publishedBundles;
   const as = (method, path, who = 'owner') => request(app)[method](path).set('Authorization', `Bearer ${who}`);
   const draft = () => ({ title: 'New course', description: 'Course description', category: 'FOUNDATION', pricePaise: 200000, accessDays: 22, status: 'draft', playProductId: '', modules: [] });
   before(() => {
@@ -15,7 +15,16 @@ describe('Admin API authorization and transactions', { skip: !process.env.FIREST
       if (token === 'expired') throw new Error('expired');
       return { uid: token, email: `${token}@example.com`, email_verified: true, firebase: { sign_in_provider: 'google.com' } };
     }, getUserByEmail: async email => ({ uid: email.split('@')[0], email, displayName: 'Admin' }) };
-    const storage = { configured: true, ownsPdf: () => true, uploadPdf: async () => ({ pdfUrl: 'https://notes.example.com/note.pdf' }) };
+    publishedBundles = [];
+    const storage = {
+      configured: true,
+      ownsPdf: () => true,
+      uploadPdf: async () => ({ pdfUrl: 'https://notes.example.com/note.pdf' }),
+      uploadPublicBundle: async payload => {
+        publishedBundles.push(payload);
+        return { bundleUrl: 'https://storage.googleapis.com/demo/public/content-bundle.json', cacheControl: 'public, max-age=300' };
+      },
+    };
     infoLogs = [];
     app = createApi({
       db,
@@ -164,13 +173,40 @@ describe('Admin API authorization and transactions', { skip: !process.env.FIREST
     await as('put', '/app-content/home').send({ title: 'Stale', body: 'Stale', mode: 'draft', expectedRevision: 1 }).expect(409);
 
     await as('put', '/legal-docs/terms/draft').send({ title: 'Terms draft', body: 'Draft placeholder', expectedRevision: 0 }).expect(200);
-    const v1 = await as('post', '/legal-docs/terms/publish').send({ title: 'Terms', body: 'Placeholder v1', expectedRevision: 1 }).expect(201);
+    const v1 = await as('post', '/legal-docs/terms/publish').send({
+      title: 'Terms',
+      body: 'Placeholder v1',
+      changeSummary: 'Initial publication',
+      material: false,
+      effectiveAt: '2026-12-27T00:00:00.000Z',
+      expectedRevision: 1,
+    }).expect(201);
     assert.equal(v1.body.version.version, 1);
-    const v2 = await as('post', '/legal-docs/terms/publish').send({ title: 'Terms', body: 'Placeholder v2', expectedRevision: 2 }).expect(201);
+    assert.equal(v1.body.version.changeSummary, 'Initial publication');
+    assert.equal(v1.body.version.material, false);
+    assert.equal(v1.body.version.effectiveAt, '2026-12-27T00:00:00.000Z');
+    const v2 = await as('post', '/legal-docs/terms/publish').send({
+      title: 'Terms',
+      body: 'Placeholder v2',
+      changeSummary: 'Updated section',
+      material: true,
+      effectiveAt: '2027-01-01T00:00:00.000Z',
+      expectedRevision: 2,
+    }).expect(201);
     assert.equal(v2.body.version.version, 2);
+    assert.equal(v2.body.version.material, true);
 
     assert.equal((await db.doc('legal_docs/terms/versions/1').get()).data().body, 'Placeholder v1');
     assert.equal((await db.doc('legal_docs/terms/versions/2').get()).data().body, 'Placeholder v2');
+
+    // Bundle regenerated on publish of app_content and legal versions (not on drafts).
+    assert.equal(publishedBundles.length, 3);
+    const latestBundle = publishedBundles.at(-1);
+    assert.equal(latestBundle.content.home.title, 'Live home');
+    assert.equal(latestBundle.legal.terms.version, 2);
+    assert.equal(latestBundle.legal.terms.material, true);
+    assert.equal(latestBundle.legal.terms.changeSummary, 'Updated section');
+    assert.equal(latestBundle.announcements.length, 2);
 
     const announcements = (await db.collection('announcements').get()).docs.map(d => d.data());
     assert.equal(announcements.filter(a => a.legalType === 'terms').length, 2);
@@ -179,5 +215,27 @@ describe('Admin API authorization and transactions', { skip: !process.env.FIREST
     const auditActions = (await db.collection('admin_audit').get()).docs.map(d => d.data().action);
     assert.ok(auditActions.includes('app_content.publish'));
     assert.ok(auditActions.includes('legal.publish'));
+  });
+
+  test('owner-only sandbox_testers add/remove writes audit entries and rejects non-owners', async () => {
+    await as('get', '/sandbox-testers', 'mod').expect(403);
+    await as('post', '/sandbox-testers', 'mod').send({ uid: 'TesterUid1' }).expect(403);
+    await as('delete', '/sandbox-testers/TesterUid1', 'mod').expect(403);
+
+    const added = await as('post', '/sandbox-testers').send({ uid: 'TesterUid1', note: 'Play QA' }).expect(201);
+    assert.equal(added.body.item.uid, 'TesterUid1');
+    assert.equal((await db.doc('sandbox_testers/TesterUid1').get()).exists, true);
+
+    const list = await as('get', '/sandbox-testers').expect(200);
+    assert.equal(list.body.items.length, 1);
+    assert.equal(list.body.items[0].id, 'TesterUid1');
+
+    await as('delete', '/sandbox-testers/TesterUid1').expect(200);
+    assert.equal((await db.doc('sandbox_testers/TesterUid1').get()).exists, false);
+    await as('delete', '/sandbox-testers/TesterUid1').expect(404);
+
+    const auditActions = (await db.collection('admin_audit').get()).docs.map(d => d.data().action);
+    assert.ok(auditActions.includes('sandbox_tester.add'));
+    assert.ok(auditActions.includes('sandbox_tester.remove'));
   });
 });

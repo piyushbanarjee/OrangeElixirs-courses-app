@@ -5,8 +5,7 @@ import { createBottomTabNavigator } from '@react-navigation/bottom-tabs'
 import { createNativeStackNavigator } from '@react-navigation/native-stack';
 import {Ionicons} from '@expo/vector-icons'
 import { onAuthStateChanged } from 'firebase/auth';
-import { collection, limit, onSnapshot, orderBy, query } from 'firebase/firestore';
-import { auth, db } from '../config/firebase';
+import { auth } from '../config/firebase';
 import { parseAppDeepLink } from '../domain/deepLinks.mjs';
 import { isSessionUnlocked, setPendingNavigation } from '../security/session';
 import { useContentBundle } from '../hooks/useContentBundle';
@@ -41,31 +40,24 @@ const navigationTheme = {
 };
 
 function MainTabs(){
-    const [unreadCount, setUnreadCount] = React.useState(0);
     const [pendingConsents, setPendingConsents] = React.useState([]);
     const { unreadAnnouncements } = useContentBundle();
 
     React.useEffect(() => {
-        let stopSnapshot = null;
         const stopAuth = onAuthStateChanged(auth, user => {
-            if (stopSnapshot) { stopSnapshot(); stopSnapshot = null; }
-            if (!user) { setUnreadCount(0); setPendingConsents([]); return; }
-            const q = query(collection(db, 'users', user.uid, 'notifications'), orderBy('createdAt', 'desc'), limit(50));
-            stopSnapshot = onSnapshot(q, snap => {
-                setUnreadCount(snap.docs.filter(d => d.data()?.read !== true).length);
-            }, () => setUnreadCount(0));
+            if (!user) { setPendingConsents([]); return; }
             studentApi('/legal/status')
                 .then(res => setPendingConsents((res?.items || []).filter(i => i.needsAcceptance)))
                 .catch(() => {});
         });
-        return () => { stopAuth(); if (stopSnapshot) stopSnapshot(); };
+        return () => stopAuth();
     }, []);
 
     if (pendingConsents.length > 0) {
         return <LegalConsentScreen items={pendingConsents} onAccepted={() => setPendingConsents([])}/>;
     }
 
-    const totalUnread = unreadCount + unreadAnnouncements;
+    const totalUnread = unreadAnnouncements;
     return(
         <Tab.Navigator
         screenOptions={({route}) => ({

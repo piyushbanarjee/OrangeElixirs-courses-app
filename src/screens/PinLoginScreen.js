@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { Alert, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import { Alert, Platform, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { usePreventRemove } from '@react-navigation/native';
 import { Ionicons } from '@expo/vector-icons';
 import * as LocalAuthentication from 'expo-local-authentication';
@@ -238,12 +238,12 @@ export default function PinLoginScreen({ navigation, route }) {
       {/* Fingerprint */}
       {biometricsReady && <TouchableOpacity 
         accessibilityRole="button"
-        accessibilityLabel="Unlock with fingerprint or biometrics"
+        accessibilityLabel={Platform.OS === 'ios' ? 'Unlock with Face ID' : 'Unlock with Fingerprint'}
         style={styles.fingerprintContainer}
         onPress={handleManualBiometricPress}
       >
         <Ionicons name="finger-print-outline" size={32} color={colors.brandPrimary}/>
-        <Text style={styles.fingerprintText}>USE BIOMETRICS</Text>
+        <Text style={styles.fingerprintText}>{Platform.OS === 'ios' ? 'USE FACE ID' : 'USE FINGERPRINT'}</Text>
       </TouchableOpacity>}
 
       <TouchableOpacity accessibilityRole="button" accessibilityLabel="Forgot PIN? Sign in with Google again" onPress={async () => {

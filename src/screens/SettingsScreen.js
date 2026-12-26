@@ -135,11 +135,11 @@ export default function SettingsScreen({ navigation }) {
         {biometricsAvailable && (
           <View style={styles.toggleRow}>
             <View style={{ flex: 1, gap: 2 }}>
-              <Text style={styles.toggleLabel}>Biometric unlock</Text>
-              <Text style={styles.toggleHint}>Use Face ID or Fingerprint before entering PIN</Text>
+              <Text style={styles.toggleLabel}>{Platform.OS === 'ios' ? 'Face ID unlock' : 'Fingerprint unlock'}</Text>
+              <Text style={styles.toggleHint}>{Platform.OS === 'ios' ? 'Use Face ID before entering PIN' : 'Use Fingerprint before entering PIN'}</Text>
             </View>
             <Switch
-              accessibilityLabel="Biometric unlock"
+              accessibilityLabel={Platform.OS === 'ios' ? 'Face ID unlock' : 'Fingerprint unlock'}
               value={biometricOn}
               onValueChange={toggleBiometrics}
               trackColor={{ false: '#D6D1CB', true: colors.peach }}
@@ -177,7 +177,7 @@ export default function SettingsScreen({ navigation }) {
       </View>
       <View style={studioStyles.card}>
         <Text accessibilityRole="header" style={studioStyles.label}>Account</Text>
-        {!reviewer && <StudioButton title="Account options" secondary onPress={() => navigation.navigate('AccountSettings')}/>}
+        {!reviewer && <StudioButton title="Delete account" secondary onPress={() => navigation.navigate('AccountSettings')}/>}
         <StudioButton
           title="Sign out"
           secondary

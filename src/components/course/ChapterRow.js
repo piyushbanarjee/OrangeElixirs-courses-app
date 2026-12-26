@@ -6,10 +6,13 @@ import { colors } from '../../theme/colors';
 function ChapterRow({ chapter, index, unlocked, completed, pageInfo, isResume, onPress }) {
   const totalPages = pageInfo?.total || null;
   const lastPage = pageInfo?.page || null;
+  const statusLabel = isResume ? 'Resume' : chapter.isFree ? 'Free' : unlocked ? 'Unlocked' : 'Paid';
+  const statusPillStyle = isResume ? styles.resumePill : chapter.isFree ? styles.freePill : unlocked ? styles.unlockedPill : styles.lockedPill;
+  const statusTextStyle = isResume ? styles.resumeText : chapter.isFree ? styles.freeText : unlocked ? styles.unlockedText : styles.lockedText;
   return (
     <TouchableOpacity
       accessibilityRole="button"
-      accessibilityLabel={`${chapter.title}, ${chapter.isFree ? 'Free' : unlocked ? 'Unlocked' : 'Locked'}${isResume ? ', Resume reading' : ''}${totalPages ? `, ${totalPages} pages` : ''}`}
+      accessibilityLabel={`${chapter.title}, ${statusLabel}${totalPages ? `, ${totalPages} pages` : ''}`}
       style={[styles.lesson, !unlocked && styles.lessonLocked, isResume && styles.lessonResume]}
       onPress={() => onPress(chapter)}
     >
@@ -17,16 +20,9 @@ function ChapterRow({ chapter, index, unlocked, completed, pageInfo, isResume, o
       <View style={{ flex: 1, gap: 4 }}>
         <Text style={styles.lessonTitle}>{chapter.title}</Text>
         <View style={styles.badgeRow}>
-          <View style={[styles.pill, chapter.isFree ? styles.freePill : unlocked ? styles.unlockedPill : styles.lockedPill]}>
-            <Text style={[styles.pillText, chapter.isFree ? styles.freeText : unlocked ? styles.unlockedText : styles.lockedText]}>
-              {chapter.isFree ? 'Free' : unlocked ? 'Unlocked' : 'Paid'}
-            </Text>
+          <View style={[styles.pill, statusPillStyle]}>
+            <Text style={[styles.pillText, statusTextStyle]}>{statusLabel}</Text>
           </View>
-          {isResume && (
-            <View style={[styles.pill, styles.resumePill]}>
-              <Text style={[styles.pillText, styles.resumeText]}>Resume</Text>
-            </View>
-          )}
           {totalPages ? (
             <Text style={styles.pageMeta}>
               {lastPage && lastPage > 1 ? `p. ${lastPage}/${totalPages}` : `${totalPages} pp.`}
@@ -72,7 +68,7 @@ const styles = StyleSheet.create({
   unlockedPill: { backgroundColor: colors.brandSoft },
   lockedPill: { backgroundColor: '#ECE8E2' },
   resumePill: { backgroundColor: '#FCE6D9' },
-  pillText: { fontSize: 11, fontWeight: '700' },
+  pillText: { fontSize: 12, fontWeight: '700' },
   freeText: { color: '#24501A' },
   unlockedText: { color: '#A63A0B' },
   lockedText: { color: '#4B463F' },

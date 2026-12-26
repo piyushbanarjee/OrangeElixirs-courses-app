@@ -18,7 +18,7 @@ describe('Student learning service', { skip: !process.env.FIRESTORE_EMULATOR_HOS
   before(() => {
     instance = initializeApp({ projectId: 'demo-orangeelixers' }, 'student-tests'); db = getFirestore(instance);
     const auth = { verifyIdToken: async token => { if (token === 'expired') throw new Error('Expired'); return { uid: token, email_verified: true, firebase: { sign_in_provider: 'google.com' } }; } };
-    app = createStudentApi({ db, auth, now: () => clock, signMedia: (url, expiry) => ({ url: `${url}?token=signed`, expiresAt: new Date(Math.min(expiry, clock + 900000)).toISOString() }), logger: { error: () => {} } });
+    app = createStudentApi({ db, auth, hotDocCacheTtlMs: 0, now: () => clock, signMedia: (url, expiry) => ({ url: `${url}?token=signed`, expiresAt: new Date(Math.min(expiry, clock + 900000)).toISOString() }), logger: { error: () => {} } });
   });
   after(async () => { await deleteApp(instance); });
   beforeEach(async () => {
@@ -353,6 +353,15 @@ describe('Student learning service', { skip: !process.env.FIRESTORE_EMULATOR_HOS
     assert.equal(bypassDoc.displayName, 'Active Student');
     assert.equal(bypassDoc.tag, sessionRes.body.tag);
     assert.equal(bypassDoc.role, 'user');
+    assert.equal(sessionRes.body.profileWritten, true);
+
+    clock += 5000;
+    const repeatSession = await request(profileApp).post('/account/session')
+      .set('Authorization', 'Bearer bypass')
+      .send({})
+      .expect(200);
+    assert.equal(repeatSession.body.profileWritten, false);
+    assert.equal((await db.doc('users/bypass').get()).data().updatedAt, bypassDoc.updatedAt);
 
     // First set from Active Student should not trigger the 1-day cooldown on the immediate next edit.
     const firstFromActive = await request(profileApp).post('/account/profile')
@@ -428,6 +437,7 @@ describe('Student learning service', { skip: !process.env.FIRESTORE_EMULATOR_HOS
     const grant = testerGrantRef(db, 'ghost@example.com');
     await grant.set({ email: 'ghost@example.com', courseId: 'course', expiresAtMs: clock + 100000 });
     await db.doc('users/ghost').set({ email: 'ghost@example.com' });
+    await db.doc('users/ghost/consents/terms').set({ type: 'terms', version: 1, acceptedAt: '2026-12-01T00:00:00.000Z' });
     await db.doc('sandbox_testers/ghost').set({ allowed: true });
 
     await request(deletionApp).post('/account/deletion-request')
@@ -442,6 +452,7 @@ describe('Student learning service', { skip: !process.env.FIRESTORE_EMULATOR_HOS
 
     assert.deepEqual(revoked, ['rc_refresh_code-123']);
     assert.equal((await db.doc('users/ghost').get()).exists, false);
+    assert.equal((await db.doc('users/ghost/consents/terms').get()).exists, false);
     assert.equal((await db.doc('sandbox_testers/ghost').get()).exists, false);
     assert.equal((await grant.get()).exists, false);
   });

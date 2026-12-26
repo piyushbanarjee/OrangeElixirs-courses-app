@@ -239,7 +239,7 @@ const styles = StyleSheet.create({
   controls: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 16 },
   page: { color: studio.muted, fontSize: 13, paddingVertical: 8 },
   readButton: { justifyContent: 'center', minHeight: 46, paddingHorizontal: 10, paddingVertical: 8 },
-  notice: { color: studio.muted, fontSize: 11, paddingHorizontal: 16, paddingBottom: 8 },
+  notice: { color: studio.muted, fontSize: 12, paddingHorizontal: 16, paddingBottom: 8 },
   center: { flex: 1, backgroundColor: colors.background, padding: 24, alignItems: 'center', justifyContent: 'center', gap: 16 },
   message: { color: colors.textDark, textAlign: 'center' },
   retryButton: { minHeight: 44, paddingHorizontal: 18, justifyContent: 'center', borderRadius: 10, borderWidth: 1, borderColor: studio.line, backgroundColor: '#fff' },

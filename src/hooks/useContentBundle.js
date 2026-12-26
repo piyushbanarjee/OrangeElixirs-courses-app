@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useState } from 'react';
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { auth } from '../config/firebase';
+import { auth, app } from '../config/firebase';
 import { studentApi } from '../services/studentApi';
 
 const CACHE_KEY = 'content_bundle_cache:v1';
 const ETAG_KEY = 'content_bundle_etag:v1';
-const SEEN_ANNOUNCEMENTS_PREFIX = 'seen_announcements:';
+const LAST_SEEN_KEY = 'updates_last_seen_at:v1';
+const PUBLIC_BUNDLE_URL = `https://storage.googleapis.com/${app.options.storageBucket || 'orange-elixirs.firebasestorage.app'}/public/content-bundle.json`;
 
 export const DEFAULT_CONTENT_BUNDLE = {
   content: {
@@ -14,25 +15,33 @@ export const DEFAULT_CONTENT_BUNDLE = {
       body: 'Structured market education chapters for focused personal study.',
     },
     about: {
-      title: 'What you will learn',
-      body: '• Core investing and market structure fundamentals\n• Reading financial concepts step by step\n• Practical risk awareness for independent study',
+      title: "What you'll learn",
+      body: '• Core investing and market structure fundamentals\n• Step-by-step financial concepts\n• Practical risk awareness for independent study',
     },
     faq: {
-      title: 'Frequently asked questions',
-      body: 'Access is granted through a monthly auto-renewing subscription managed in Google Play or the App Store. You can cancel anytime from your store account settings.',
+      title: 'FAQ',
+      body: 'Paid chapters unlock through a monthly auto-renewing subscription managed in Google Play or the App Store.',
     },
     contact: {
-      title: 'Help & Educator',
-      body: 'Orange Elixirs Educator · For account or billing help, use Contact support in Settings.',
+      title: 'Educator',
+      body: 'Orange Elixirs Educator',
     },
     config: {
       title: 'Course info',
-      body: 'Educational content only — not investment advice.',
+      body: 'Educational content only.',
     },
   },
   announcements: [],
   legal: {},
 };
+
+function mergeBundle(raw) {
+  return {
+    content: { ...DEFAULT_CONTENT_BUNDLE.content, ...(raw?.content || {}) },
+    announcements: Array.isArray(raw?.announcements) ? raw.announcements : [],
+    legal: raw?.legal && typeof raw.legal === 'object' ? raw.legal : {},
+  };
+}
 
 export function useContentBundle() {
   const [bundle, setBundle] = useState(DEFAULT_CONTENT_BUNDLE);
@@ -40,28 +49,26 @@ export function useContentBundle() {
   const [unreadAnnouncements, setUnreadAnnouncements] = useState(0);
 
   const computeUnread = useCallback(async announcements => {
-    const uid = auth.currentUser?.uid;
-    if (!uid || !Array.isArray(announcements) || !announcements.length) {
+    if (!Array.isArray(announcements) || !announcements.length) {
       setUnreadAnnouncements(0);
       return;
     }
     try {
-      const raw = await AsyncStorage.getItem(`${SEEN_ANNOUNCEMENTS_PREFIX}${uid}`);
-      const seen = new Set(raw ? JSON.parse(raw) : []);
-      setUnreadAnnouncements(announcements.filter(item => item?.id && !seen.has(item.id)).length);
+      const lastSeen = await AsyncStorage.getItem(LAST_SEEN_KEY);
+      const lastSeenMs = lastSeen ? Date.parse(lastSeen) : 0;
+      const count = announcements.filter(item => {
+        const ts = Date.parse(item?.publishedAt || item?.createdAt || '');
+        return Number.isFinite(ts) && ts > lastSeenMs;
+      }).length;
+      setUnreadAnnouncements(count);
     } catch {
       setUnreadAnnouncements(announcements.length);
     }
   }, []);
 
-  const markAnnouncementsRead = useCallback(async (ids = []) => {
-    const uid = auth.currentUser?.uid;
-    if (!uid || !ids.length) return;
+  const markAnnouncementsRead = useCallback(async () => {
     try {
-      const raw = await AsyncStorage.getItem(`${SEEN_ANNOUNCEMENTS_PREFIX}${uid}`);
-      const seen = new Set(raw ? JSON.parse(raw) : []);
-      ids.forEach(id => seen.add(id));
-      await AsyncStorage.setItem(`${SEEN_ANNOUNCEMENTS_PREFIX}${uid}`, JSON.stringify([...seen].slice(-100)));
+      await AsyncStorage.setItem(LAST_SEEN_KEY, new Date().toISOString());
       setUnreadAnnouncements(0);
     } catch {
     }
@@ -74,26 +81,26 @@ export function useContentBundle() {
         AsyncStorage.getItem(ETAG_KEY).catch(() => null),
       ]);
       if (cachedRaw) {
-        const parsed = JSON.parse(cachedRaw);
-        const merged = {
-          content: { ...DEFAULT_CONTENT_BUNDLE.content, ...(parsed.content || {}) },
-          announcements: Array.isArray(parsed.announcements) ? parsed.announcements : [],
-          legal: parsed.legal || {},
-        };
+        const merged = mergeBundle(JSON.parse(cachedRaw));
         setBundle(merged);
         computeUnread(merged.announcements);
       }
-      if (!auth.currentUser) {
-        setLoading(false);
-        return;
+
+      if (auth.currentUser) {
+        const next = await studentApi('/content/bundle', undefined, etag ? { 'If-None-Match': etag } : undefined).catch(() => null);
+        if (next && !next.notModified && next.content) {
+          const merged = mergeBundle(next);
+          setBundle(merged);
+          await AsyncStorage.setItem(CACHE_KEY, JSON.stringify(merged)).catch(() => {});
+          computeUnread(merged.announcements);
+          return;
+        }
       }
-      const next = await studentApi('/content/bundle', undefined, etag ? { 'If-None-Match': etag } : undefined).catch(() => null);
-      if (next && typeof next === 'object' && next.content) {
-        const merged = {
-          content: { ...DEFAULT_CONTENT_BUNDLE.content, ...(next.content || {}) },
-          announcements: Array.isArray(next.announcements) ? next.announcements : [],
-          legal: next.legal || {},
-        };
+
+      const res = await fetch(PUBLIC_BUNDLE_URL).catch(() => null);
+      if (res?.ok) {
+        const data = await res.json();
+        const merged = mergeBundle(data);
         setBundle(merged);
         await AsyncStorage.setItem(CACHE_KEY, JSON.stringify(merged)).catch(() => {});
         computeUnread(merged.announcements);

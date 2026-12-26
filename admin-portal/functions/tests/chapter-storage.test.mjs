@@ -26,4 +26,8 @@ test('private chapter delivery signs only owned PDFs and never outlasts enrollme
   assert.deepEqual(await library.signMedia(pdfUrl, now + 60000), {
     url: 'https://signed.example/chapter', expiresAt: '2026-12-01T00:01:00.000Z',
   });
+  const bundle = await library.uploadPublicBundle({ content: { home: { title: 'Home' } } });
+  assert.equal(stored.name, 'public/content-bundle.json');
+  assert.equal(stored.options.metadata.cacheControl, 'public, max-age=300');
+  assert.equal(bundle.bundleUrl, 'https://storage.googleapis.com/test-notes/public/content-bundle.json');
 });

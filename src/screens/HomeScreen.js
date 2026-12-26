@@ -3,7 +3,7 @@ import { Linking, StyleSheet, Text, TouchableOpacity, View } from 'react-native'
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useFocusEffect } from '@react-navigation/native';
 import { Ionicons } from '@expo/vector-icons';
-import { doc, onSnapshot } from 'firebase/firestore';
+import { doc, getDoc } from 'firebase/firestore';
 import { auth, db } from '../config/firebase';
 import { StudioScreen, StudioBrand, StudioButton, studioStyles, studio } from '../components/StudioScreen';
 import { useCourse } from '../hooks/useCourse';
@@ -26,28 +26,25 @@ export default function HomeScreen({ navigation }) {
   const active = access.state === 'active';
   const latestAnnouncement = bundle.announcements?.[0] || null;
   const chapters = (course?.modules || []).filter(m => m.hasPdf).sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
-  const freeChapter = chapters.find(m => m.isFree) || null;
+  const freeChapters = chapters.filter(m => m.isFree);
   const progress = completedProgress(chapters, completedIds);
   const resumeChapter = (lastRead?.moduleId && chapters.find(c => c.id === lastRead.moduleId)) || chapters[0] || null;
 
   useFocusEffect(
     useCallback(() => {
-      if (!uid) return undefined;
-      AsyncStorage.getItem(`pdf_last:${uid}:orange-elixirs-course`)
-        .then(raw => { setLastRead(raw ? JSON.parse(raw) : null); })
-        .catch(() => setLastRead(null));
-      return undefined;
+      const storageKey = uid ? `pdf_last:${uid}:orange-elixirs-course` : 'pdf_last:guest:orange-elixirs-course';
+      let alive = true;
+      AsyncStorage.getItem(storageKey)
+        .then(raw => { if (alive) setLastRead(raw ? JSON.parse(raw) : null); })
+        .catch(() => { if (alive) setLastRead(null); });
+      if (uid) {
+        getDoc(doc(db, 'users', uid, 'user_progress', 'orange-elixirs-course'))
+          .then(snap => { if (alive) setCompletedIds(snap.data()?.completedModuleIds || []); })
+          .catch(() => { if (alive) setCompletedIds([]); });
+      }
+      return () => { alive = false; };
     }, [uid]),
   );
-
-  useEffect(() => {
-    if (!uid) return undefined;
-    return onSnapshot(
-      doc(db, 'users', uid, 'user_progress', 'orange-elixirs-course'),
-      snap => setCompletedIds(snap.data()?.completedModuleIds || []),
-      () => setCompletedIds([]),
-    );
-  }, [uid]);
 
   useEffect(() => {
     if (active) return undefined;
@@ -104,97 +101,125 @@ export default function HomeScreen({ navigation }) {
                 : navigation.navigate('Course')}
             />
           </View>
+
+          {latestAnnouncement && (
+            <TouchableOpacity
+              accessibilityRole="button"
+              style={styles.banner}
+              onPress={() => navigation.navigate('Updates')}
+            >
+              <Ionicons name="megaphone-outline" size={20} color={colors.brandPrimary}/>
+              <View style={{ flex: 1, gap: 2 }}>
+                <Text style={styles.bannerTitle} numberOfLines={1}>{latestAnnouncement.title}</Text>
+                <Text style={styles.bannerBody} numberOfLines={2}>{latestAnnouncement.body}</Text>
+              </View>
+              <Ionicons name="chevron-forward" size={18} color={colors.textSecondary}/>
+            </TouchableOpacity>
+          )}
+
+          {faqCopy.body ? (
+            <View style={studioStyles.card}>
+              <View style={styles.cardHeader}>
+                <Ionicons name="help-circle-outline" size={19} color={colors.brandPrimary}/>
+                <Text accessibilityRole="header" style={styles.cardTitle}>{faqCopy.title || 'FAQ'}</Text>
+              </View>
+              <Text style={studioStyles.body}>{faqCopy.body}</Text>
+            </View>
+          ) : null}
+
+          <StudioButton
+            title="Help"
+            secondary
+            onPress={() => Linking.openURL(`mailto:${SUPPORT_EMAIL}`).catch(() => navigation.navigate('Settings'))}
+          />
         </>
       ) : (
-        <View style={styles.heroCard}>
-          <Text style={styles.kicker}>{homeCopy.title || 'Orange Elixirs'}</Text>
-          <Text accessibilityRole="header" style={studioStyles.heading}>
-            {course?.title || homeCopy.title}
-          </Text>
-          <Text style={studioStyles.body}>{homeCopy.body || course?.description}</Text>
-          {error ? (
-            <>
-              <Text accessibilityRole="alert" style={studioStyles.error}>{error}</Text>
-              <StudioButton title="Refresh course" onPress={reload} secondary/>
-            </>
-          ) : (
-            <>
-              <Text style={styles.termsText}>
-                {priceString ? `${priceString}/month · ` : 'Monthly subscription · '}
-                Auto-renews unless cancelled at least 24 hours before renewal. Manage anytime in store settings.
-              </Text>
-              <StudioButton
-                title={loading && !course ? 'Loading…' : `Subscribe${priceString ? ` · ${priceString}/mo` : ''}`}
-                disabled={loading && !course}
-                onPress={() => navigation.navigate('Course')}
-              />
-              {freeChapter && (
-                <StudioButton
-                  title={`Read free preview: ${freeChapter.title}`}
-                  secondary
+        <>
+          <View style={styles.heroCard}>
+            <Text style={styles.kicker}>{homeCopy.title || 'Orange Elixirs'}</Text>
+            <Text accessibilityRole="header" style={studioStyles.heading}>
+              {course?.title || homeCopy.title}
+            </Text>
+            <Text style={studioStyles.body}>{homeCopy.body || course?.description}</Text>
+          </View>
+
+          {aboutCopy.body ? (
+            <View style={studioStyles.card}>
+              <View style={styles.cardHeader}>
+                <Ionicons name="bulb-outline" size={19} color={colors.brandPrimary}/>
+                <Text accessibilityRole="header" style={styles.cardTitle}>{aboutCopy.title || "What you'll learn"}</Text>
+              </View>
+              <Text style={studioStyles.body}>{aboutCopy.body}</Text>
+            </View>
+          ) : null}
+
+          {freeChapters.length > 0 && (
+            <View style={studioStyles.card}>
+              <View style={styles.cardHeader}>
+                <Ionicons name="book-outline" size={19} color={colors.brandPrimary}/>
+                <Text accessibilityRole="header" style={styles.cardTitle}>Free chapters</Text>
+              </View>
+              {freeChapters.map(ch => (
+                <TouchableOpacity
+                  key={ch.id}
+                  accessibilityRole="button"
+                  style={styles.freeRow}
                   onPress={() => navigation.navigate('PdfViewer', {
                     courseId: 'orange-elixirs-course',
-                    moduleId: freeChapter.id,
-                    title: freeChapter.title,
-                    completed: completedIds.includes(freeChapter.id),
+                    moduleId: ch.id,
+                    title: ch.title,
+                    completed: completedIds.includes(ch.id),
                   })}
-                />
-              )}
-            </>
+                >
+                  <Text style={styles.freeRowText}>{ch.title}</Text>
+                  <Ionicons name="chevron-forward" size={18} color={colors.textSecondary}/>
+                </TouchableOpacity>
+              ))}
+            </View>
           )}
-        </View>
+
+          {contactCopy.body ? (
+            <View style={studioStyles.card}>
+              <View style={styles.cardHeader}>
+                <Ionicons name="person-outline" size={19} color={colors.brandPrimary}/>
+                <Text accessibilityRole="header" style={styles.cardTitle}>{contactCopy.title || 'Educator'}</Text>
+              </View>
+              <Text style={studioStyles.body}>{contactCopy.body}</Text>
+            </View>
+          ) : null}
+
+          {faqCopy.body ? (
+            <View style={studioStyles.card}>
+              <View style={styles.cardHeader}>
+                <Ionicons name="help-circle-outline" size={19} color={colors.brandPrimary}/>
+                <Text accessibilityRole="header" style={styles.cardTitle}>{faqCopy.title || 'FAQ'}</Text>
+              </View>
+              <Text style={studioStyles.body}>{faqCopy.body}</Text>
+            </View>
+          ) : null}
+
+          <View style={styles.subscribeCard}>
+            {error ? (
+              <>
+                <Text accessibilityRole="alert" style={studioStyles.error}>{error}</Text>
+                <StudioButton title="Refresh course" onPress={reload} secondary/>
+              </>
+            ) : (
+              <>
+                <Text style={styles.termsText}>
+                  {priceString ? `${priceString}/month · ` : 'Monthly subscription · '}
+                  Auto-renews unless cancelled at least 24 hours before renewal. Manage anytime in store settings.
+                </Text>
+                <StudioButton
+                  title={loading && !course ? 'Loading…' : `Subscribe${priceString ? ` · ${priceString}/mo` : ''}`}
+                  disabled={loading && !course}
+                  onPress={() => navigation.navigate('Course')}
+                />
+              </>
+            )}
+          </View>
+        </>
       )}
-
-      {latestAnnouncement && (
-        <TouchableOpacity
-          accessibilityRole="button"
-          style={styles.banner}
-          onPress={() => navigation.navigate('Updates')}
-        >
-          <Ionicons name="megaphone-outline" size={20} color={colors.brandPrimary}/>
-          <View style={{ flex: 1, gap: 2 }}>
-            <Text style={styles.bannerTitle} numberOfLines={1}>{latestAnnouncement.title}</Text>
-            <Text style={styles.bannerBody} numberOfLines={2}>{latestAnnouncement.body}</Text>
-          </View>
-          <Ionicons name="chevron-forward" size={18} color={colors.textSecondary}/>
-        </TouchableOpacity>
-      )}
-
-      {aboutCopy.body ? (
-        <View style={studioStyles.card}>
-          <View style={styles.cardHeader}>
-            <Ionicons name="bulb-outline" size={19} color={colors.brandPrimary}/>
-            <Text accessibilityRole="header" style={styles.cardTitle}>{aboutCopy.title || 'What you will learn'}</Text>
-          </View>
-          <Text style={studioStyles.body}>{aboutCopy.body}</Text>
-        </View>
-      ) : null}
-
-      {contactCopy.body ? (
-        <View style={studioStyles.card}>
-          <View style={styles.cardHeader}>
-            <Ionicons name="person-outline" size={19} color={colors.brandPrimary}/>
-            <Text accessibilityRole="header" style={styles.cardTitle}>{contactCopy.title || 'Educator'}</Text>
-          </View>
-          <Text style={studioStyles.body}>{contactCopy.body}</Text>
-        </View>
-      ) : null}
-
-      {faqCopy.body ? (
-        <View style={studioStyles.card}>
-          <View style={styles.cardHeader}>
-            <Ionicons name="help-circle-outline" size={19} color={colors.brandPrimary}/>
-            <Text accessibilityRole="header" style={styles.cardTitle}>{faqCopy.title || 'FAQ'}</Text>
-          </View>
-          <Text style={studioStyles.body}>{faqCopy.body}</Text>
-        </View>
-      ) : null}
-
-      <StudioButton
-        title="Help & Support"
-        secondary
-        onPress={() => Linking.openURL(`mailto:${SUPPORT_EMAIL}`).catch(() => navigation.navigate('Settings'))}
-      />
     </StudioScreen>
   );
 }
@@ -212,6 +237,7 @@ const styles = StyleSheet.create({
   },
   statusChipText: { color: '#24501A', fontSize: 13, fontWeight: '700' },
   heroCard: { backgroundColor: studio.light, borderColor: '#EAD0BF', borderWidth: 1, borderRadius: 24, padding: 22, gap: 12 },
+  subscribeCard: { backgroundColor: colors.bgCard, borderColor: '#EAD0BF', borderWidth: 1, borderRadius: 18, padding: 18, gap: 12 },
   kicker: { color: '#A63A0B', fontSize: 13, fontWeight: '700', letterSpacing: 0.3 },
   termsText: { color: colors.textSecondary, fontSize: 13, lineHeight: 19 },
   progressTrack: { height: 8, backgroundColor: '#EADFD7', borderRadius: 999, overflow: 'hidden' },
@@ -231,4 +257,14 @@ const styles = StyleSheet.create({
   bannerBody: { color: colors.textSecondary, fontSize: 13, lineHeight: 18 },
   cardHeader: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   cardTitle: { color: colors.textPrimary, fontSize: 17, fontWeight: '700' },
+  freeRow: {
+    minHeight: 44,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingVertical: 8,
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderColor: studio.line,
+  },
+  freeRowText: { flex: 1, fontSize: 14, fontWeight: '600', color: colors.textPrimary },
 });

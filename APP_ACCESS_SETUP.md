@@ -8,7 +8,6 @@ The Android interface keeps the orange/white theme and four bottom tabs. Courses
 - Paid enrollment cannot be obtained through the free endpoint, even if a caller sends a forged price or purchase status. Genuine Google Play verification is still required before paid enrollment can be enabled.
 - Course price and duration updates never rewrite existing enrollment/purchase records. Expired free enrollments can be renewed deliberately, creating a new history record. Active enrollments are not extended by repeated requests. Withdrawn enrollments require support review.
 - Archived/unpublished courses remain accessible to an existing enrolled learner until their entitlement expires or is withdrawn. New learners cannot enroll in archived/draft courses.
-- Forum suspensions do not revoke course access.
 - Progress merges concurrent lesson completions and filters deleted lesson IDs. Cards refresh on focus and observe progress updates. Percentages cannot exceed 100% because old and duplicate IDs are ignored.
 - Signed URLs expire in at most 15 minutes and never outlast the enrollment. The player refreshes its URLs and restores playback position. PDF URLs are checked separately so a notes configuration problem does not prevent watching a video.
 - Direct client reads of raw course records and direct client writes of progress/enrollments/purchases are denied by Firestore rules. Client routes receive course/module IDs rather than unprotected media URLs.
@@ -30,7 +29,7 @@ npx firebase --config admin-portal/firebase.json deploy --only functions:admin-p
 npx firebase --config admin-portal/firebase.json deploy --only firestore:rules
 ```
 
-6. Verify on an Android device: Google/Apple/PIN sign-in, PDF notes, leaving and returning to a chapter, app backgrounding, expiry while reading, history after expiry, and reply notifications.
+6. Verify on an Android device: Google/Apple/PIN sign-in, PDF notes, leaving and returning to a chapter, app backgrounding, expiry while reading, and history after expiry.
 
 ## Still pending
 
@@ -40,7 +39,7 @@ Live Firebase checks, signed APK/IPA device verification, phone push notificatio
 
 - The student sign-in screen includes a reviewer-only email and password entry.
   Enable Firebase Email/Password when preparing the review environment. Ordinary
-  password accounts cannot use the forum or course APIs. Use a distinct
+  password accounts cannot use the course APIs. Use a distinct
   reviewer account for each store if separate credentials are needed.
 - With trusted Firebase Application Default Credentials, run
   `node scripts/provision-reviewer.mjs PROJECT REVIEWER_EMAIL CHAPTER_ID`

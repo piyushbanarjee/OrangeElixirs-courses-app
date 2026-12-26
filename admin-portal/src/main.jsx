@@ -1,7 +1,7 @@
 import React, { useEffect, useState, useRef } from 'react';
 import { createRoot } from 'react-dom/client';
 import { onAuthStateChanged } from 'firebase/auth';
-import { LayoutDashboard, BookOpen, ShieldCheck, Users, Settings2, LogOut, Plus, ArrowUpRight, X, ChevronRight, Search, Check, Menu, History, AlertCircle, LoaderCircle, RefreshCw } from 'lucide-react';
+import { LayoutDashboard, BookOpen, FileText, ShieldCheck, Users, Settings2, LogOut, Plus, ArrowUpRight, X, ChevronRight, Search, Check, Menu, History, AlertCircle, LoaderCircle, RefreshCw } from 'lucide-react';
 import { auth, api, login, logout, configured, resolveRedirectLogin } from './firebase';
 import { createDemoApi } from './demo';
 import { blankCourse } from './model.mjs';
@@ -9,12 +9,14 @@ import AccountDeletionPage from './AccountDeletionPage';
 import { ActionDialog, Badge, Brand, Empty, Loading, sortNewest } from './components/UiPrimitives';
 import AnalyticsOverview from './features/AnalyticsOverview';
 import CoursesPanel from './features/CoursesPanel';
+import ContentPanel from './features/ContentPanel';
 import { AuditLogPanel, StaffPanel, UsersPanel } from './features/DirectoryPanels';
 import './style.css';
 
 const navigation = [
   ['overview', 'Overview', LayoutDashboard],
   ['courses', 'Course', BookOpen],
+  ['content', 'Content', FileText],
   ['users', 'Students', Users],
   ['staff', 'Team access', Settings2],
   ['admin_audit', 'Activity log', History],
@@ -119,9 +121,9 @@ function App() {
         <div className="login-top"><Brand/></div>
         <div className="login-grid">
           <section>
-            <span className="eyebrow">YOUR COMMUNITY. YOUR CLASSROOM.</span>
+            <span className="eyebrow">YOUR COURSES. YOUR CLASSROOM.</span>
             <h1>A little structure.<br/>A lot of possibility.</h1>
-            <p>One calm place to publish your courses,<br/>care for your community, and keep learning moving.</p>
+            <p>One calm place to publish your courses,<br/>manage student access, and keep learning moving.</p>
             <div className="login-feature">
               <BookOpen/><span>Courses made yours</span>
               <ShieldCheck/><span>Structured student access</span>
@@ -158,7 +160,7 @@ function App() {
   }
 
   const owner = session.role === 'owner';
-  const allowedNav = navigation.filter(([id]) => owner || !['courses', 'staff', 'admin_audit'].includes(id));
+  const allowedNav = navigation.filter(([id]) => owner || !['courses', 'content', 'staff', 'admin_audit'].includes(id));
   const current = allowedNav.find(([id]) => id === page) || allowedNav[0];
 
   return (
@@ -301,6 +303,10 @@ function Workspace({ page, initialSearch = '', request, owner, run, pending, ver
 
   if (page === 'overview') {
     return <AnalyticsOverview stats={stats} items={items} loading={loading} error={error} owner={owner} load={load} navigate={navigate}/>;
+  }
+
+  if (page === 'content') {
+    return <ContentPanel request={request} run={run} pending={pending}/>;
   }
 
   if (page === 'courses') {

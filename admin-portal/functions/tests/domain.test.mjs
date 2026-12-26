@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { courseInput, assertRole } from '../domain.mjs';
 const draft = () => ({ title: 'Markets', description: 'Understand investing', category: 'FOUNDATION', pricePaise: 200000, accessDays: 22, status: 'draft', playProductId: '', modules: [] });
-test('moderators cannot publish or manage access; legacy flags do not grant authority', () => {
+test('non-owner admins cannot publish or manage access; legacy flags do not grant authority', () => {
   assert.doesNotThrow(() => assertRole({ role: 'owner' }, true)); assert.doesNotThrow(() => assertRole({ role: 'admin' }));
   for (const profile of [{ role: 'admin' }, { isAdmin: true }, { role: 'owner', active: false }, { role: 'user' }]) assert.throws(() => assertRole(profile, true));
 });

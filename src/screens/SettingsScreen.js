@@ -130,7 +130,7 @@ export default function SettingsScreen({ navigation }) {
     <StudioScreen header>
       <Text accessibilityRole="header" style={studioStyles.heading}>Settings</Text>
       <View style={studioStyles.card}>
-        <Text accessibilityRole="header" style={studioStyles.label}>Sign-in and security</Text>
+        <Text accessibilityRole="header" style={studioStyles.label}>Security</Text>
         <StudioButton title="Change PIN" secondary onPress={() => navigation.navigate('PinLogin', { changePin: true })}/>
         {biometricsAvailable && (
           <View style={styles.toggleRow}>
@@ -155,22 +155,28 @@ export default function SettingsScreen({ navigation }) {
         )}
       </View>
       <View style={studioStyles.card}>
-        <Text accessibilityRole="header" style={studioStyles.label}>Notifications</Text>
-        <StudioButton title="Open inbox" secondary onPress={() => navigation.navigate('Notifications')}/>
+        <Text accessibilityRole="header" style={studioStyles.label}>Updates</Text>
+        <StudioButton title="View updates" secondary onPress={() => navigation.navigate('Updates')}/>
       </View>
       <View style={studioStyles.card}>
-        <Text accessibilityRole="header" style={studioStyles.label}>Account and privacy</Text>
+        <Text accessibilityRole="header" style={studioStyles.label}>Legal</Text>
         <StudioButton title="Legal & policies" secondary onPress={() => navigation.navigate('Legal')}/>
-        <StudioButton
-          title="Contact support"
-          secondary
-          onPress={() => Linking.openURL(`mailto:${process.env.EXPO_PUBLIC_SUPPORT_EMAIL || 'support@orangeelixirs.com'}`).catch(() => {})}
-        />
         <StudioButton
           title="Privacy policy"
           secondary
           onPress={() => Linking.openURL(process.env.EXPO_PUBLIC_PRIVACY_POLICY_URL || 'https://orangeelixirs.com/privacy').catch(() => {})}
         />
+      </View>
+      <View style={studioStyles.card}>
+        <Text accessibilityRole="header" style={studioStyles.label}>Support</Text>
+        <StudioButton
+          title="Contact support"
+          secondary
+          onPress={() => Linking.openURL(`mailto:${process.env.EXPO_PUBLIC_SUPPORT_EMAIL || 'support@orangeelixirs.com'}`).catch(() => {})}
+        />
+      </View>
+      <View style={studioStyles.card}>
+        <Text accessibilityRole="header" style={studioStyles.label}>Account</Text>
         {!reviewer && <StudioButton title="Account options" secondary onPress={() => navigation.navigate('AccountSettings')}/>}
         <StudioButton
           title="Sign out"

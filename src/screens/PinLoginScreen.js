@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { Alert, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { usePreventRemove } from '@react-navigation/native';
+import { Ionicons } from '@expo/vector-icons';
 import * as LocalAuthentication from 'expo-local-authentication';
 import { auth } from '../config/firebase';
 import { authorizePinChange, consumePendingNavigation, lockSession, unlockSession } from '../security/session';
@@ -241,7 +242,7 @@ export default function PinLoginScreen({ navigation, route }) {
         style={styles.fingerprintContainer}
         onPress={handleManualBiometricPress}
       >
-        <Text style={styles.fingerprintIcon}>👆</Text>
+        <Ionicons name="finger-print-outline" size={32} color={colors.brandPrimary}/>
         <Text style={styles.fingerprintText}>USE BIOMETRICS</Text>
       </TouchableOpacity>}
 

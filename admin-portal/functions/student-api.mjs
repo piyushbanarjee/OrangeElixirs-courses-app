@@ -1,7 +1,7 @@
 import express from 'express';
 import { createHash, randomUUID } from 'node:crypto';
 import { applyTesterGrant, testerEmail, testerGrantRef } from './tester-grants.mjs';
-import { AppError, requireValue, id, validateDisplayName, userTagForUid } from './domain.mjs';
+import { AppError, requireValue, id, validateDisplayName, userTagForUid, APP_CONTENT_KEYS, LEGAL_DOC_TYPES } from './domain.mjs';
 import { createDeletionRequests } from './account-deletion.mjs';
 import { courseMetadata, hasChapterAccess, mediaVersionForChapter, normalizeChapters } from './course-access.mjs';
 
@@ -436,6 +436,86 @@ export function createStudentApi({
       course: courseMeta,
       serverNow: new Date(now()).toISOString(),
     });
+  }));
+
+  app.get('/content/bundle', route(async (req, res) => {
+    const [contentSnaps, announcementsSnap, legalSnaps] = await Promise.all([
+      Promise.all(APP_CONTENT_KEYS.map(key => db.doc(`app_content/${key}`).get())),
+      db.collection('announcements').where('status', '==', 'published').orderBy('publishedAt', 'desc').limit(20).get(),
+      Promise.all(LEGAL_DOC_TYPES.map(type => db.doc(`legal_docs/${type}`).get())),
+    ]);
+    const content = {};
+    APP_CONTENT_KEYS.forEach((key, index) => {
+      const snap = contentSnaps[index];
+      const data = snap.exists ? snap.data() : null;
+      if (data?.status === 'published') {
+        content[key] = { title: data.title || '', body: data.body || '', revision: data.revision || 0, publishedAt: data.publishedAt || null };
+      }
+    });
+    const announcements = announcementsSnap.docs.map(d => {
+      const a = d.data();
+      return {
+        id: d.id,
+        title: a.title || '',
+        body: a.body || '',
+        publishedAt: a.publishedAt || null,
+        ...(a.legalType ? { legalType: a.legalType, legalVersion: a.legalVersion } : {}),
+      };
+    });
+    const legal = {};
+    LEGAL_DOC_TYPES.forEach((type, index) => {
+      const snap = legalSnaps[index];
+      const data = snap.exists ? snap.data() : null;
+      if (data?.latestVersion > 0) {
+        legal[type] = { version: data.latestVersion, title: data.draftTitle || type, publishedAt: data.publishedAt || data.updatedAt || null };
+      }
+    });
+    const payload = { content, announcements, legal };
+    const etag = `"${createHash('sha256').update(JSON.stringify(payload)).digest('hex').slice(0, 32)}"`;
+    res.set('ETag', etag);
+    if (req.get('if-none-match') === etag) return res.sendStatus(304);
+    res.json(payload);
+  }));
+
+  app.get('/legal/status', route(async (req, res) => {
+    const [legalSnaps, consentSnaps] = await Promise.all([
+      Promise.all(LEGAL_DOC_TYPES.map(type => db.doc(`legal_docs/${type}`).get())),
+      Promise.all(LEGAL_DOC_TYPES.map(type => db.doc(`users/${req.uid}/consents/${type}`).get())),
+    ]);
+    const items = LEGAL_DOC_TYPES.map((type, index) => {
+      const docData = legalSnaps[index].exists ? legalSnaps[index].data() : {};
+      const consentData = consentSnaps[index].exists ? consentSnaps[index].data() : null;
+      const latestVersion = docData.latestVersion || 0;
+      const acceptedVersion = consentData?.version || 0;
+      return {
+        type,
+        latestVersion,
+        acceptedVersion,
+        acceptedAt: consentData?.acceptedAt || null,
+        needsAcceptance: latestVersion > 0 && acceptedVersion < latestVersion,
+      };
+    });
+    res.json({ items });
+  }));
+
+  app.post('/legal/accept', route(async (req, res) => {
+    const type = id(req.body.type);
+    requireValue(LEGAL_DOC_TYPES.includes(type), 'Unknown legal document type.');
+    const version = req.body.version;
+    requireValue(Number.isInteger(version) && version >= 1, 'Specify a valid legal document version.');
+    const versionRef = db.doc(`legal_docs/${type}/versions/${version}`);
+    const consentRef = db.doc(`users/${req.uid}/consents/${type}`);
+    const acceptedAt = new Date(now()).toISOString();
+    await db.runTransaction(async tx => {
+      const versionSnap = await tx.get(versionRef);
+      requireValue(versionSnap.exists, 'Legal document version not found.', 404);
+      tx.set(consentRef, {
+        type,
+        version,
+        acceptedAt,
+      });
+    });
+    res.json({ ok: true, type, version, acceptedAt });
   }));
 
   app.use((req, res) => res.status(404).json({ error: 'This operation is unavailable.' }));

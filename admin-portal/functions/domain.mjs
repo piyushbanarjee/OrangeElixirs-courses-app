@@ -10,6 +10,13 @@ export function text(value, label, max = 5000, required = true) {
   requireValue((!required || result.length > 0) && result.length <= max, `${label} must contain ${required ? '1' : '0'}–${max} characters.`);
   return result;
 }
+export function plainText(value, label, max = 5000, required = true) {
+  const result = text(value, label, max, required);
+  requireValue(!/[<>]/.test(result), `${label} must be plain text without HTML.`);
+  return result;
+}
+export const APP_CONTENT_KEYS = ['home', 'faq', 'about', 'contact', 'config'];
+export const LEGAL_DOC_TYPES = ['terms', 'privacy', 'disclaimer', 'refund'];
 export function id(value) {
   requireValue(typeof value === 'string' && /^[a-zA-Z0-9_-]{1,128}$/.test(value), 'Invalid record identifier.');
   return value;

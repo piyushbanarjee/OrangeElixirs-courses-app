@@ -64,3 +64,35 @@ test('raw course media and self-issued enrollments, purchases and progress are i
   await assertFails(setDoc(doc(db, 'users', 'alice', 'purchases', 'fake'), { pricePaise: 0, status: 'completed' }));
   await assertFails(setDoc(doc(db, 'users', 'alice', 'user_progress', 'paid'), { completedModuleIds: ['lesson'], updatedAt: 'today' }));
 });
+test('app_content and announcements are signed-in readable, legal versions are public, and all client writes are denied', async () => {
+  await env.withSecurityRulesDisabled(async ctx => {
+    const adminDb = ctx.firestore();
+    await setDoc(doc(adminDb, 'app_content', 'home'), { title: 'Home', body: 'Welcome' });
+    await setDoc(doc(adminDb, 'announcements', 'a1'), { title: 'Notice', body: 'Update', status: 'published' });
+    await setDoc(doc(adminDb, 'legal_docs', 'terms'), { latestVersion: 1, draftBody: 'Draft' });
+    await setDoc(doc(adminDb, 'legal_docs', 'terms', 'versions', '1'), { type: 'terms', version: 1, title: 'Terms', body: 'Sample' });
+    await setDoc(doc(adminDb, 'users', 'alice', 'consents', 'terms'), { type: 'terms', version: 1, acceptedAt: '2026-12-01' });
+  });
+  const unauth = env.unauthenticatedContext().firestore();
+  const alice = client('alice');
+  const bob = client('bob');
+
+  await assertFails(getDoc(doc(unauth, 'app_content', 'home')));
+  await assertFails(getDoc(doc(unauth, 'announcements', 'a1')));
+  await assertFails(getDoc(doc(unauth, 'legal_docs', 'terms')));
+  await assertSucceeds(getDoc(doc(unauth, 'legal_docs', 'terms', 'versions', '1')));
+
+  await assertSucceeds(getDoc(doc(alice, 'app_content', 'home')));
+  await assertSucceeds(getDoc(doc(alice, 'announcements', 'a1')));
+  await assertFails(getDoc(doc(alice, 'legal_docs', 'terms')));
+  await assertSucceeds(getDoc(doc(alice, 'legal_docs', 'terms', 'versions', '1')));
+  await assertSucceeds(getDoc(doc(alice, 'users', 'alice', 'consents', 'terms')));
+  await assertFails(getDoc(doc(bob, 'users', 'alice', 'consents', 'terms')));
+
+  await assertFails(setDoc(doc(alice, 'app_content', 'home'), { title: 'Hack' }));
+  await assertFails(setDoc(doc(alice, 'announcements', 'a2'), { title: 'Hack' }));
+  await assertFails(setDoc(doc(alice, 'legal_docs', 'terms', 'versions', '2'), { version: 2 }));
+  await assertFails(updateDoc(doc(alice, 'legal_docs', 'terms', 'versions', '1'), { body: 'Tampered' }));
+  await assertFails(deleteDoc(doc(alice, 'legal_docs', 'terms', 'versions', '1')));
+  await assertFails(setDoc(doc(alice, 'users', 'alice', 'consents', 'terms'), { version: 1 }));
+});

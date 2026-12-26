@@ -181,10 +181,21 @@ export default function PdfViewerScreen({ route, navigation }) {
   return <View style={styles.reader}>
     <View style={styles.documentWrap}>
       <Pdf source={source} page={initialPage} style={styles.document} trustAllCerts={false} maxScale={5}
-        onLoadComplete={total => setPosition(old => old || { page: initialPage, total })}
+        onLoadComplete={total => {
+          setPosition(old => old || { page: initialPage, total });
+          if (uid && moduleId && total > 0) {
+            AsyncStorage.setItem(`pdf_total:${uid}:${moduleId}`, String(total)).catch(() => {});
+            AsyncStorage.setItem(`pdf_last:${uid}:${courseId}`, JSON.stringify({ moduleId, page: initialPage, total, updatedAt: Date.now() })).catch(() => {});
+          }
+        }}
         onPageChanged={(page, total) => {
           setPosition({ page, total });
-          if (pageKey && page > 0) AsyncStorage.setItem(pageKey, String(page)).catch(() => {});
+          if (pageKey && page > 0) {
+            AsyncStorage.setItem(pageKey, String(page)).catch(() => {});
+            if (uid && moduleId) {
+              AsyncStorage.setItem(`pdf_last:${uid}:${courseId}`, JSON.stringify({ moduleId, page, total, updatedAt: Date.now() })).catch(() => {});
+            }
+          }
         }}
         onError={handlePdfError}/>
       {!!watermarkText && <View pointerEvents="none" style={styles.watermarkLayer}>

@@ -458,4 +458,39 @@ describe('Student learning service', { skip: !process.env.FIRESTORE_EMULATOR_HOS
     await request(checkedApp).get('/catalog').set('Authorization', 'Bearer alice').set('X-Firebase-AppCheck', 'bad-token').expect(401);
     await request(checkedApp).get('/catalog').set('Authorization', 'Bearer alice').set('X-Firebase-AppCheck', 'valid-appcheck-token').expect(200);
   });
+
+  test('content bundle supports ETag/304 and legal status/accept writes server-side consents', async () => {
+    await db.doc('app_content/home').set({ status: 'published', title: 'Home', body: 'Hello', revision: 1, publishedAt: '2026-12-01T00:00:00.000Z' });
+    await db.doc('app_content/faq').set({ status: 'draft', title: 'Draft FAQ', body: 'Hidden', revision: 1 });
+    await db.doc('announcements/a1').set({ status: 'published', title: 'Notice', body: 'Update', publishedAt: '2026-12-01T00:00:00.000Z' });
+    await db.doc('legal_docs/terms').set({ type: 'terms', latestVersion: 2, draftTitle: 'Terms', publishedAt: '2026-12-02T00:00:00.000Z' });
+    await db.doc('legal_docs/terms/versions/2').set({ type: 'terms', version: 2, title: 'Terms', body: 'Placeholder', publishedAt: '2026-12-02T00:00:00.000Z' });
+
+    const bundleRes = await as('get', '/content/bundle').expect(200);
+    assert.ok(bundleRes.headers.etag);
+    assert.equal(bundleRes.body.content.home.title, 'Home');
+    assert.equal(bundleRes.body.content.faq, undefined);
+    assert.equal(bundleRes.body.announcements.length, 1);
+    assert.equal(bundleRes.body.legal.terms.version, 2);
+
+    await as('get', '/content/bundle').set('If-None-Match', bundleRes.headers.etag).expect(304);
+
+    const statusBefore = await as('get', '/legal/status').expect(200);
+    const termsBefore = statusBefore.body.items.find(i => i.type === 'terms');
+    assert.equal(termsBefore.latestVersion, 2);
+    assert.equal(termsBefore.acceptedVersion, 0);
+    assert.equal(termsBefore.needsAcceptance, true);
+
+    await as('post', '/legal/accept').send({ type: 'terms', version: 99 }).expect(404);
+    await as('post', '/legal/accept').send({ type: 'terms', version: 2 }).expect(200);
+
+    const consentDoc = (await db.doc('users/alice/consents/terms').get()).data();
+    assert.equal(consentDoc.version, 2);
+    assert.ok(consentDoc.acceptedAt);
+
+    const statusAfter = await as('get', '/legal/status').expect(200);
+    const termsAfter = statusAfter.body.items.find(i => i.type === 'terms');
+    assert.equal(termsAfter.needsAcceptance, false);
+    assert.equal(termsAfter.acceptedVersion, 2);
+  });
 });

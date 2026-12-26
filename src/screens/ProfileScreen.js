@@ -105,7 +105,7 @@ export default function ProfileScreen({ navigation }) {
       <Text accessibilityRole="header" style={styles.sectionTitle}>Course access</Text>
       <Text style={styles.accessLabel}>{access.label}</Text>
       <TouchableOpacity accessibilityRole="button" style={styles.primaryButton}
-        onPress={() => navigation.navigate('Courses')}>
+        onPress={() => navigation.navigate('Course')}>
         <Ionicons name="book-outline" size={18} color={colors.bgCard}/>
         <Text style={styles.primaryLabel}>Open course</Text>
       </TouchableOpacity>

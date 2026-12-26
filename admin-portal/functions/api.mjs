@@ -2,7 +2,7 @@ import express from 'express';
 import { randomUUID } from 'node:crypto';
 import { testerEmail, testerGrantRef } from './tester-grants.mjs';
 import { normalizeChapters } from './course-access.mjs';
-import { AppError, requireValue, text, id, courseInput, assertRole } from './domain.mjs';
+import { AppError, requireValue, text, plainText, id, courseInput, assertRole, APP_CONTENT_KEYS, LEGAL_DOC_TYPES } from './domain.mjs';
 
 export function createApi({ db, auth, storage, allowedOrigins = [], chapterCourseId, logger = console }) {
   const app = express();
@@ -318,7 +318,7 @@ export function createApi({ db, auth, storage, allowedOrigins = [], chapterCours
     let target;
     try { target = await auth.getUserByEmail(email); } catch { throw new AppError(404, 'Ask this person to sign into the student app or portal with Google first.'); }
     requireValue(target.uid !== req.actor.uid, 'You cannot change your own access.');
-    await commit(req.actor, true, 'moderator.grant', target.uid, async tx => {
+    await commit(req.actor, true, 'admin.grant', target.uid, async tx => {
       const current = await tx.get(db.doc(`staff/${target.uid}`));
       requireValue(current.data()?.role !== 'owner', 'Owner access cannot be changed here.', 403);
       tx.set(db.doc(`staff/${target.uid}`), { role: 'admin', email, displayName: target.displayName || email, active: true, grantedBy: req.actor.uid, updatedAt: new Date().toISOString() });
@@ -327,13 +327,222 @@ export function createApi({ db, auth, storage, allowedOrigins = [], chapterCours
   }));
   app.delete('/staff/:id', route(async (req, res) => {
     const uid = id(req.params.id); requireValue(uid !== req.actor.uid, 'You cannot remove your own access.');
-    await commit(req.actor, true, 'moderator.revoke', uid, async tx => {
+    await commit(req.actor, true, 'admin.revoke', uid, async tx => {
       const ref = db.doc(`staff/${uid}`); const current = await tx.get(ref);
-      requireValue(current.exists && current.data().role !== 'owner', 'Only moderator access can be removed.', 403);
+      requireValue(current.exists && current.data().role !== 'owner', 'Only admin access can be removed.', 403);
       tx.update(ref, { active: false, updatedAt: new Date().toISOString() });
     });
     res.json({ ok: true });
   }));
+  app.get('/app-content', route(async (req, res) => {
+    assertRole(req.actor, true);
+    const snaps = await Promise.all(APP_CONTENT_KEYS.map(key => db.doc(`app_content/${key}`).get()));
+    const items = APP_CONTENT_KEYS.map((key, index) => {
+      const snap = snaps[index];
+      const data = snap.exists ? snap.data() : {};
+      return {
+        id: key,
+        title: data.title || '',
+        body: data.body || '',
+        draftTitle: data.draftTitle ?? data.title ?? '',
+        draftBody: data.draftBody ?? data.body ?? '',
+        status: data.status || 'draft',
+        revision: data.revision || 0,
+        publishedAt: data.publishedAt || null,
+        updatedAt: data.updatedAt || null,
+      };
+    });
+    res.json({ items });
+  }));
+
+  app.put('/app-content/:id', route(async (req, res) => {
+    const key = id(req.params.id);
+    requireValue(APP_CONTENT_KEYS.includes(key), 'Unknown app content section.');
+    const mode = req.body.mode === 'publish' ? 'publish' : 'draft';
+    const title = plainText(req.body.title, 'Title', 160, mode === 'publish');
+    const body = plainText(req.body.body, 'Body', 10000, mode === 'publish');
+    const ref = db.doc(`app_content/${key}`);
+    const saved = await commit(req.actor, true, `app_content.${mode}`, key, async tx => {
+      const current = await tx.get(ref);
+      const prev = current.exists ? current.data() : {};
+      if (req.body.expectedRevision !== undefined) {
+        requireValue((prev.revision || 0) === req.body.expectedRevision, 'This content changed elsewhere. Reload before saving.', 409);
+      }
+      const nowIso = new Date().toISOString();
+      const next = {
+        id: key,
+        draftTitle: title,
+        draftBody: body,
+        title: mode === 'publish' ? title : (prev.title || ''),
+        body: mode === 'publish' ? body : (prev.body || ''),
+        status: mode === 'publish' ? 'published' : (prev.status || 'draft'),
+        revision: (prev.revision || 0) + 1,
+        publishedAt: mode === 'publish' ? nowIso : (prev.publishedAt || null),
+        updatedAt: nowIso,
+      };
+      tx.set(ref, next);
+      return next;
+    });
+    res.json({ ok: true, item: saved });
+  }));
+
+  app.get('/announcements', route(async (req, res) => {
+    assertRole(req.actor, true);
+    const snap = await db.collection('announcements').orderBy('updatedAt', 'desc').limit(50).get();
+    res.json({ items: snap.docs.map(d => ({ ...d.data(), id: d.id })), next: null });
+  }));
+
+  app.post('/announcements', route(async (req, res) => {
+    const mode = req.body.mode === 'publish' ? 'publish' : 'draft';
+    const title = plainText(req.body.title, 'Title', 160);
+    const body = plainText(req.body.body, 'Message', 2000);
+    const ref = db.collection('announcements').doc();
+    const saved = await commit(req.actor, true, `announcement.${mode}`, ref.id, async tx => {
+      const nowIso = new Date().toISOString();
+      const next = {
+        id: ref.id,
+        title,
+        body,
+        status: mode === 'publish' ? 'published' : 'draft',
+        revision: 1,
+        createdAt: nowIso,
+        publishedAt: mode === 'publish' ? nowIso : null,
+        updatedAt: nowIso,
+      };
+      tx.create(ref, next);
+      return next;
+    });
+    res.status(201).json({ ok: true, item: saved });
+  }));
+
+  app.put('/announcements/:id', route(async (req, res) => {
+    const ref = db.doc(`announcements/${id(req.params.id)}`);
+    const mode = req.body.mode === 'publish' ? 'publish' : 'draft';
+    const title = plainText(req.body.title, 'Title', 160);
+    const body = plainText(req.body.body, 'Message', 2000);
+    const saved = await commit(req.actor, true, `announcement.${mode}`, ref.id, async tx => {
+      const current = await tx.get(ref);
+      requireValue(current.exists, 'Announcement not found.', 404);
+      const prev = current.data();
+      if (req.body.expectedRevision !== undefined) {
+        requireValue((prev.revision || 0) === req.body.expectedRevision, 'This announcement changed elsewhere. Reload before saving.', 409);
+      }
+      const nowIso = new Date().toISOString();
+      const next = {
+        ...prev,
+        title,
+        body,
+        status: mode === 'publish' ? 'published' : prev.status,
+        revision: (prev.revision || 0) + 1,
+        publishedAt: mode === 'publish' ? (prev.publishedAt || nowIso) : (prev.publishedAt || null),
+        updatedAt: nowIso,
+      };
+      tx.set(ref, next);
+      return next;
+    });
+    res.json({ ok: true, item: saved });
+  }));
+
+  app.get('/legal-docs', route(async (req, res) => {
+    assertRole(req.actor, true);
+    const docs = await Promise.all(LEGAL_DOC_TYPES.map(async type => {
+      const [metaSnap, versionsSnap] = await Promise.all([
+        db.doc(`legal_docs/${type}`).get(),
+        db.collection(`legal_docs/${type}/versions`).orderBy('version', 'desc').limit(20).get(),
+      ]);
+      const data = metaSnap.exists ? metaSnap.data() : {};
+      return {
+        type,
+        latestVersion: data.latestVersion || 0,
+        draftTitle: data.draftTitle || '',
+        draftBody: data.draftBody || '',
+        revision: data.revision || 0,
+        updatedAt: data.updatedAt || null,
+        versions: versionsSnap.docs.map(d => ({ ...d.data(), id: d.id })),
+      };
+    }));
+    res.json({ items: docs });
+  }));
+
+  app.put('/legal-docs/:type/draft', route(async (req, res) => {
+    const type = id(req.params.type);
+    requireValue(LEGAL_DOC_TYPES.includes(type), 'Unknown legal document type.');
+    const draftTitle = plainText(req.body.title, 'Title', 160, false);
+    const draftBody = plainText(req.body.body, 'Document text', 20000, false);
+    const ref = db.doc(`legal_docs/${type}`);
+    const saved = await commit(req.actor, true, 'legal.draft', type, async tx => {
+      const current = await tx.get(ref);
+      const prev = current.exists ? current.data() : {};
+      if (req.body.expectedRevision !== undefined) {
+        requireValue((prev.revision || 0) === req.body.expectedRevision, 'This draft changed elsewhere. Reload before saving.', 409);
+      }
+      const next = {
+        type,
+        latestVersion: prev.latestVersion || 0,
+        draftTitle,
+        draftBody,
+        revision: (prev.revision || 0) + 1,
+        updatedAt: new Date().toISOString(),
+      };
+      tx.set(ref, next);
+      return next;
+    });
+    res.json({ ok: true, item: saved });
+  }));
+
+  app.post('/legal-docs/:type/publish', route(async (req, res) => {
+    const type = id(req.params.type);
+    requireValue(LEGAL_DOC_TYPES.includes(type), 'Unknown legal document type.');
+    const title = plainText(req.body.title, 'Title', 160);
+    const body = plainText(req.body.body, 'Document text', 20000);
+    const ref = db.doc(`legal_docs/${type}`);
+    const announcementRef = db.collection('announcements').doc();
+    const published = await commit(req.actor, true, 'legal.publish', type, async tx => {
+      const current = await tx.get(ref);
+      const prev = current.exists ? current.data() : {};
+      if (req.body.expectedRevision !== undefined) {
+        requireValue((prev.revision || 0) === req.body.expectedRevision, 'This draft changed elsewhere. Reload before publishing.', 409);
+      }
+      const nextVersion = (prev.latestVersion || 0) + 1;
+      const versionRef = db.doc(`legal_docs/${type}/versions/${nextVersion}`);
+      const existingVersion = await tx.get(versionRef);
+      requireValue(!existingVersion.exists, 'Legal version already exists and cannot be overwritten.', 409);
+      const nowIso = new Date().toISOString();
+      const versionDoc = {
+        type,
+        version: nextVersion,
+        title,
+        body,
+        publishedAt: nowIso,
+        publishedBy: req.actor.uid,
+      };
+      tx.create(versionRef, versionDoc);
+      tx.set(ref, {
+        type,
+        latestVersion: nextVersion,
+        draftTitle: title,
+        draftBody: body,
+        revision: (prev.revision || 0) + 1,
+        updatedAt: nowIso,
+        publishedAt: nowIso,
+      });
+      tx.create(announcementRef, {
+        id: announcementRef.id,
+        title: `${title} updated (v${nextVersion})`,
+        body: `A new version (v${nextVersion}) of ${title} has been published.`,
+        status: 'published',
+        revision: 1,
+        legalType: type,
+        legalVersion: nextVersion,
+        createdAt: nowIso,
+        publishedAt: nowIso,
+        updatedAt: nowIso,
+      });
+      return { version: versionDoc, announcementId: announcementRef.id };
+    });
+    res.status(201).json({ ok: true, ...published });
+  }));
+
   app.post('/media/pdf', route(async (req, res) => { assertRole(req.actor, true); res.status(201).json(await storage.uploadPdf(req.body.base64)); }));
   app.use((req, res) => res.status(404).json({ error: 'This operation does not exist.' }));
   app.use((error, req, res, next) => {

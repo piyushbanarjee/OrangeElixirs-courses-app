@@ -146,4 +146,38 @@ describe('Admin API authorization and transactions', { skip: !process.env.FIREST
     assert.ok(grantsRes.body.audit.some(a => a.action === 'tester.invite'));
     await request(grantApp).get('/tester-grants?includeAudit=1').set('Authorization', 'Bearer mod').expect(403);
   });
+
+  test('owner-only content, announcements, and immutable legal versions reject non-owners/HTML and auto-announce publishes', async () => {
+    await as('get', '/app-content', 'mod').expect(403);
+    await as('put', '/app-content/home', 'mod').send({ title: 'Home', body: 'Hello', mode: 'publish' }).expect(403);
+    await as('post', '/announcements', 'mod').send({ title: 'News', body: 'Body', mode: 'publish' }).expect(403);
+    await as('post', '/legal-docs/terms/publish', 'mod').send({ title: 'Terms', body: 'Body' }).expect(403);
+
+    await as('put', '/app-content/home').send({ title: '<b>Home</b>', body: 'Plain', mode: 'publish' }).expect(400);
+    await as('put', '/app-content/home').send({ title: 'Home', body: 'x'.repeat(10001), mode: 'publish' }).expect(400);
+    const savedDraft = await as('put', '/app-content/home').send({ title: 'Draft home', body: 'Draft body', mode: 'draft', expectedRevision: 0 }).expect(200);
+    assert.equal(savedDraft.body.item.revision, 1);
+    assert.equal(savedDraft.body.item.status, 'draft');
+    const published = await as('put', '/app-content/home').send({ title: 'Live home', body: 'Live body', mode: 'publish', expectedRevision: 1 }).expect(200);
+    assert.equal(published.body.item.revision, 2);
+    assert.equal(published.body.item.status, 'published');
+    await as('put', '/app-content/home').send({ title: 'Stale', body: 'Stale', mode: 'draft', expectedRevision: 1 }).expect(409);
+
+    await as('put', '/legal-docs/terms/draft').send({ title: 'Terms draft', body: 'Draft placeholder', expectedRevision: 0 }).expect(200);
+    const v1 = await as('post', '/legal-docs/terms/publish').send({ title: 'Terms', body: 'Placeholder v1', expectedRevision: 1 }).expect(201);
+    assert.equal(v1.body.version.version, 1);
+    const v2 = await as('post', '/legal-docs/terms/publish').send({ title: 'Terms', body: 'Placeholder v2', expectedRevision: 2 }).expect(201);
+    assert.equal(v2.body.version.version, 2);
+
+    assert.equal((await db.doc('legal_docs/terms/versions/1').get()).data().body, 'Placeholder v1');
+    assert.equal((await db.doc('legal_docs/terms/versions/2').get()).data().body, 'Placeholder v2');
+
+    const announcements = (await db.collection('announcements').get()).docs.map(d => d.data());
+    assert.equal(announcements.filter(a => a.legalType === 'terms').length, 2);
+    assert.ok(announcements.every(a => a.status === 'published'));
+
+    const auditActions = (await db.collection('admin_audit').get()).docs.map(d => d.data().action);
+    assert.ok(auditActions.includes('app_content.publish'));
+    assert.ok(auditActions.includes('legal.publish'));
+  });
 });

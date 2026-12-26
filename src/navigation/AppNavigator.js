@@ -9,6 +9,9 @@ import { collection, limit, onSnapshot, orderBy, query } from 'firebase/firestor
 import { auth, db } from '../config/firebase';
 import { parseAppDeepLink } from '../domain/deepLinks.mjs';
 import { isSessionUnlocked, setPendingNavigation } from '../security/session';
+import { useContentBundle } from '../hooks/useContentBundle';
+import { studentApi } from '../services/studentApi';
+import LegalConsentScreen from '../screens/LegalConsentScreen';
 
 
 import SplashScreen from '../screens/SplashScreen';
@@ -39,18 +42,30 @@ const navigationTheme = {
 
 function MainTabs(){
     const [unreadCount, setUnreadCount] = React.useState(0);
+    const [pendingConsents, setPendingConsents] = React.useState([]);
+    const { unreadAnnouncements } = useContentBundle();
+
     React.useEffect(() => {
         let stopSnapshot = null;
         const stopAuth = onAuthStateChanged(auth, user => {
             if (stopSnapshot) { stopSnapshot(); stopSnapshot = null; }
-            if (!user) { setUnreadCount(0); return; }
+            if (!user) { setUnreadCount(0); setPendingConsents([]); return; }
             const q = query(collection(db, 'users', user.uid, 'notifications'), orderBy('createdAt', 'desc'), limit(50));
             stopSnapshot = onSnapshot(q, snap => {
                 setUnreadCount(snap.docs.filter(d => d.data()?.read !== true).length);
             }, () => setUnreadCount(0));
+            studentApi('/legal/status')
+                .then(res => setPendingConsents((res?.items || []).filter(i => i.needsAcceptance)))
+                .catch(() => {});
         });
         return () => { stopAuth(); if (stopSnapshot) stopSnapshot(); };
     }, []);
+
+    if (pendingConsents.length > 0) {
+        return <LegalConsentScreen items={pendingConsents} onAccepted={() => setPendingConsents([])}/>;
+    }
+
+    const totalUnread = unreadCount + unreadAnnouncements;
     return(
         <Tab.Navigator
         screenOptions={({route}) => ({
@@ -64,15 +79,17 @@ function MainTabs(){
             tabBarIcon:({focused, color, size}) => {
                 const icons = {
                     Home: focused ? 'home': 'home-outline',
-                    Courses: focused ? 'book' : 'book-outline',
+                    Course: focused ? 'book' : 'book-outline',
+                    Updates: focused ? 'notifications' : 'notifications-outline',
                     Profile: focused ? 'person': 'person-outline',
                 };
                 return <Ionicons name= {icons[route.name]} size ={size} color = {color}/>
             },
         })}
         >
-            <Tab.Screen name = "Home" component = {HomeScreen} options={{ tabBarBadge: unreadCount > 0 ? (unreadCount > 99 ? '99+' : unreadCount) : undefined }}/>
-            <Tab.Screen name = "Courses" component={CoursesScreen} options={{ title: 'Course' }}/>
+            <Tab.Screen name = "Home" component = {HomeScreen}/>
+            <Tab.Screen name = "Course" component={CoursesScreen}/>
+            <Tab.Screen name = "Updates" component={NotificationsScreen} options={{ tabBarBadge: totalUnread > 0 ? (totalUnread > 99 ? '99+' : totalUnread) : undefined }}/>
             <Tab.Screen name = "Profile" component={ProfileScreen}/> 
         </Tab.Navigator>
     );

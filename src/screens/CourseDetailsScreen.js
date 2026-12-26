@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { View, Text, ScrollView, TouchableOpacity, ActivityIndicator, StyleSheet, Modal, AppState, Linking } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import { useFocusEffect } from '@react-navigation/native';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import { doc, onSnapshot } from 'firebase/firestore';
@@ -34,6 +35,8 @@ export default function CourseDetailsScreen({ route, navigation }) {
   const [offerPkg, setOfferPkg] = useState(null);
   const [product, setProduct] = useState(null);
   const [completed, setCompleted] = useState([]);
+  const [chapterPages, setChapterPages] = useState({});
+  const [resumeModuleId, setResumeModuleId] = useState(null);
 
   const access = remainingAccess(course?.access, now + clockOffset);
 
@@ -105,6 +108,35 @@ export default function CourseDetailsScreen({ route, navigation }) {
       () => setCompleted([]),
     );
   }, [course?.id, courseId]);
+
+  useFocusEffect(
+    useCallback(() => {
+      const uid = auth.currentUser?.uid;
+      const modules = course?.modules || [];
+      if (!uid || !modules.length) return undefined;
+      let alive = true;
+      AsyncStorage.getItem(`pdf_last:${uid}:${courseId}`)
+        .then(raw => {
+          if (!alive) return;
+          const parsed = raw ? JSON.parse(raw) : null;
+          setResumeModuleId(parsed?.moduleId || null);
+        })
+        .catch(() => {});
+      Promise.all(modules.map(async ch => {
+        const [pageRaw, totalRaw] = await Promise.all([
+          AsyncStorage.getItem(`pdf_page:${uid}:${ch.id}`).catch(() => null),
+          AsyncStorage.getItem(`pdf_total:${uid}:${ch.id}`).catch(() => null),
+        ]);
+        return [ch.id, {
+          page: pageRaw ? Number.parseInt(pageRaw, 10) : null,
+          total: totalRaw ? Number.parseInt(totalRaw, 10) : null,
+        }];
+      })).then(entries => {
+        if (alive) setChapterPages(Object.fromEntries(entries));
+      });
+      return () => { alive = false; };
+    }, [course?.modules, courseId]),
+  );
 
   useEffect(() => {
     let active = true;
@@ -395,6 +427,8 @@ export default function CourseDetailsScreen({ route, navigation }) {
               index={index}
               unlocked={isUnlocked(chapter)}
               completed={completed.includes(chapter.id)}
+              pageInfo={chapterPages[chapter.id]}
+              isResume={resumeModuleId === chapter.id}
               onPress={handleChapterPress}
             />
           ))}

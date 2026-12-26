@@ -18,7 +18,7 @@ export function Brand({ compact = false }) {
 export function Badge({ value }) {
   return (
     <span className={`badge ${value || 'draft'}`}>
-      <span/>{value === 'admin' ? 'Moderator' : value || 'draft'}
+      <span/>{value === 'admin' ? 'Admin' : value || 'draft'}
     </span>
   );
 }

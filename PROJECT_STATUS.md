@@ -6,17 +6,17 @@ The user created `orange-elixirs` and supplied its web app and Android configura
 
 ## Agreed direction
 
-Android student app with the finalized orange/white interface. Google and Apple identities cannot be edited inside the app. Owner and moderators administer the platform through a separate responsive website. Firebase Storage hosts private chapter PDFs. Certificates and completion badges are optional future scope.
+Android and iOS student app with the finalized orange/white interface. Owner and admins manage the platform through a separate responsive website. Firebase Storage hosts private chapter PDFs. Certificates and completion badges are optional future scope.
 
 ## Completed in source
 
 - Student course-access milestone: course details, remaining access, purchase history, server-checked media/progress, sanitized catalog metadata and short-lived signed Firebase Storage PDF URLs. See [APP_ACCESS_SETUP.md](APP_ACCESS_SETUP.md) for rollout and limitations.
 
-- Removed mobile admin dashboard, course manager, admin sign-in route, profile admin entry, hidden self-promotion, mobile uploads and moderator-only forum actions.
+- Removed mobile admin dashboard, course manager, admin sign-in route, profile admin entry, hidden self-promotion, mobile uploads, and the community forum/moderation system (archived on branch `archive/forum-version`).
 - Added `admin-portal/`, an independent React/Vite project and a Firebase server backend. See its README for capabilities and setup.
-- Privileged server operations use a separate `staff` registry, verified Google tokens and fresh role checks. Legacy user flags have no authority. Owner and moderator permissions are separate. Mutations are recorded in an audit log.
-- Centralized Google configuration. Account-specific salted PIN hashes are held in SecureStore, with a persistent five-attempt/60-second lockout and no fallback PIN. Existing installations create a new PIN once. Changing a PIN requires verification or fresh Google sign-in.
-- Added a notification inbox using the existing bell/Profile entry, official community identity display, server comment counts and retry-safe reply notifications. Existing student styling and keyboard-height architecture are preserved.
+- Privileged server operations use a separate `staff` registry, verified Google tokens and fresh role checks. Legacy user flags have no authority. Owner and non-owner admin permissions are separate. Mutations are recorded in an audit log.
+- Centralized Google configuration. Account-specific salted PIN hashes are held in SecureStore, with a persistent five-attempt escalating lockout and no fallback PIN. Existing installations create a new PIN once. Changing a PIN requires verification or fresh Google sign-in.
+- Added a notification inbox using the existing bell/Profile entry.
 
 ## Release dependencies
 

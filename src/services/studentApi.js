@@ -1,6 +1,6 @@
 import { auth, app, getAppCheckToken } from '../config/firebase';
 
-export async function studentApiRequest(path, method = 'GET', body) {
+export async function studentApiRequest(path, method = 'GET', body, extraHeaders = {}) {
   const user = auth.currentUser;
   if (!user) throw new Error('Please sign in again.');
   const base = process.env.EXPO_PUBLIC_STUDENT_API_URL || `https://asia-south1-${app.options.projectId}.cloudfunctions.net/studentApi`;
@@ -14,9 +14,11 @@ export async function studentApiRequest(path, method = 'GET', body) {
         Authorization: `Bearer ${token}`,
         ...(appCheckToken ? { 'X-Firebase-AppCheck': appCheckToken } : {}),
         'Content-Type': 'application/json',
+        ...extraHeaders,
       },
       ...(body !== undefined ? { body: JSON.stringify(body) } : {}), signal: controller.signal,
     });
+    if (response.status === 304) return { notModified: true, etag: response.headers.get('etag') || null };
     if (!response.headers.get('content-type')?.includes('application/json')) {
       const error = new Error('The learning service is not connected yet. Please try again later.');
       error.status = response.status;
@@ -32,6 +34,6 @@ export async function studentApiRequest(path, method = 'GET', body) {
   } finally { clearTimeout(timer); }
 }
 
-export function studentApi(path, body) {
-  return studentApiRequest(path, body === undefined ? 'GET' : 'POST', body);
+export function studentApi(path, body, extraHeaders) {
+  return studentApiRequest(path, body === undefined ? 'GET' : 'POST', body, extraHeaders);
 }

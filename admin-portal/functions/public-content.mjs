@@ -50,7 +50,8 @@ export function sanitizePublicBundle(raw) {
   };
 }
 
-export function createPublicContentHandler({ readBundle, logger = console }) {
+export function createPublicContentHandler({ readBundle, cacheTtlMs = 60000, now = Date.now, logger = console }) {
+  let cached = null;
   return async (req, res) => {
     if (req.method !== 'GET' && req.method !== 'HEAD') {
       res.set('Allow', 'GET, HEAD');
@@ -59,16 +60,20 @@ export function createPublicContentHandler({ readBundle, logger = console }) {
     res.set('X-Content-Type-Options', 'nosniff');
     res.set('Cache-Control', 'public, max-age=60, s-maxage=300');
     try {
-      const raw = await readBundle();
-      if (!raw) return res.status(404).json({ error: 'Content bundle not published yet.' });
-      const payload = sanitizePublicBundle(raw);
-      const body = JSON.stringify(payload);
-      const etag = `"${createHash('sha256').update(body).digest('hex').slice(0, 32)}"`;
-      res.set('ETag', etag);
+      const currentTime = now();
+      if (!cached || currentTime - cached.savedAt >= cacheTtlMs) {
+        const raw = await readBundle();
+        if (!raw) return res.status(404).json({ error: 'Content bundle not published yet.' });
+        const payload = sanitizePublicBundle(raw);
+        const body = JSON.stringify(payload);
+        const etag = `"${createHash('sha256').update(body).digest('hex').slice(0, 32)}"`;
+        cached = { body, etag, savedAt: currentTime };
+      }
+      res.set('ETag', cached.etag);
       res.set('Content-Type', 'application/json; charset=utf-8');
-      if (req.get?.('if-none-match') === etag) return res.sendStatus(304);
+      if (req.get?.('if-none-match') === cached.etag) return res.sendStatus(304);
       if (req.method === 'HEAD') return res.sendStatus(200);
-      return res.status(200).send(body);
+      return res.status(200).send(cached.body);
     } catch (error) {
       logger.error?.('publicContent error', { message: error?.message || String(error) });
       return res.status(500).json({ error: 'Could not load content bundle.' });

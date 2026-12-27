@@ -91,11 +91,12 @@ function MainTabs({ navigation, route }){
             <Tab.Screen name = "Home" component = {HomeScreen} initialParams={{ entitlement: route?.params?.entitlement }}/>
             <Tab.Screen name = "Course" component={CoursesScreen}/>
             <Tab.Screen name = "Updates" component={NotificationsScreen} options={{ tabBarBadge: totalUnread > 0 ? (totalUnread > 99 ? '99+' : totalUnread) : undefined }}/>
-            {signedIn && <Tab.Screen name = "Profile" component={ProfileScreen}/>}
+            {signedIn && <Tab.Screen name = "Profile" component={ProtectedProfile}/>}
         </Tab.Navigator>
     );
 }
 
+const ProtectedProfile = protectScreen(ProfileScreen);
 const ProtectedSettings = protectScreen(SettingsScreen);
 const ProtectedAccount = protectScreen(AccountSettingsScreen);
 const ProtectedPdf = protectScreen(PdfViewerScreen);

@@ -74,17 +74,42 @@ export default function SignUpScreen({ navigation, route }) {
       const userCredential = await signInWithCredential(auth, credential);
       const user = userCredential.user;
       identifyPurchases(user.uid).catch(() => {});
+
+      const discardAndExit = async (message, nextRoute = 'Main') => {
+        await studentApi('/account/discard', {}).catch(() => {});
+        await clearUserPdfCache(user.uid).catch(() => {});
+        await pinStore.clearPin(user.uid).catch(() => {});
+        await clearBiometricPref(user.uid);
+        await resetPurchases().catch(() => {});
+        await signOut(auth).catch(() => {});
+        lockSession();
+        if (message) Alert.alert('Subscription not started', message);
+        navigation.reset({ index: 0, routes: [{ name: nextRoute }] });
+      };
+
+      const isReturning = route?.params?.intent === 'returning';
       let sessionResult;
       try {
-        sessionResult = await studentApi('/account/session', {});
-        if (sessionResult.deletionCancelled) Alert.alert('Deletion canceled', 'Your account is active again.');
         if (route?.params?.consentAccepted) {
-          await studentApi('/account/consent', {
+          const payload = {
             version: 1,
             appVersion: route.params.appVersion || require('../../app.json')?.expo?.version || '1.0.0',
-          });
+          };
+          if (Number.isInteger(route.params.termsVersion) && route.params.termsVersion >= 1) {
+            payload.termsVersion = route.params.termsVersion;
+          }
+          if (Number.isInteger(route.params.privacyVersion) && route.params.privacyVersion >= 1) {
+            payload.privacyVersion = route.params.privacyVersion;
+          }
+          await studentApi('/account/consent', payload);
         }
+        sessionResult = await studentApi('/account/session', {});
+        if (sessionResult.deletionCancelled) Alert.alert('Deletion canceled', 'Your account is active again.');
       } catch (error) {
+        if (isReturning && error?.status === 403) {
+          await discardAndExit(null, 'AgeGate');
+          return;
+        }
         await signOut(auth);
         throw error;
       }
@@ -96,19 +121,13 @@ export default function SignUpScreen({ navigation, route }) {
       }
 
       const entitlement = sessionResult?.entitlement || 'none';
-      const discardAndExit = async (message) => {
-        await studentApi('/account/discard', {}).catch(() => {});
-        await clearUserPdfCache(user.uid).catch(() => {});
-        await pinStore.clearPin(user.uid).catch(() => {});
-        await clearBiometricPref(user.uid);
-        await resetPurchases().catch(() => {});
-        await signOut(auth).catch(() => {});
-        lockSession();
-        if (message) Alert.alert('Subscription not started', message);
-        navigation.reset({ index: 0, routes: [{ name: 'Main' }] });
-      };
+      if (isReturning && entitlement === 'none') {
+        await discardAndExit(null, 'AgeGate');
+        return;
+      }
 
       if (entitlement === 'none') {
+        let checkoutOpened = false;
         try {
           const { primaryPackage } = await fetchOfferings();
           const pass = primaryPackage ? null : await fetchPass();
@@ -116,6 +135,7 @@ export default function SignUpScreen({ navigation, route }) {
             await discardAndExit('Checkout is currently unavailable. Please try again later.');
             return;
           }
+          checkoutOpened = true;
           const storeResult = primaryPackage
             ? await purchasePackage(primaryPackage)
             : await purchasePass(pass);
@@ -126,7 +146,7 @@ export default function SignUpScreen({ navigation, route }) {
           if (storeResult?.pending) {
             await studentApi('/account/pending', {}).catch(() => {});
             unlockSession(user.uid);
-            Alert.alert('Payment pending', 'Your payment is pending store confirmation. Access will unlock automatically once confirmed.');
+            Alert.alert('Verifying purchase', 'Your payment is pending confirmation. Access will unlock automatically once confirmed.');
             navigation.reset({ index: 0, routes: [{ name: 'Main', params: { entitlement: 'pending' } }] });
             return;
           }
@@ -143,7 +163,14 @@ export default function SignUpScreen({ navigation, route }) {
             await discardAndExit('Purchase cancelled. No account was created.');
             return;
           }
-          await discardAndExit(purchaseError?.message || 'Could not complete checkout. Please try again.');
+          if (!checkoutOpened) {
+            await discardAndExit('Checkout is currently unavailable. Please try again later.');
+            return;
+          }
+          await studentApi('/account/pending', {}).catch(() => {});
+          unlockSession(user.uid);
+          Alert.alert('Verifying purchase', 'We are verifying your purchase with the store. Access will unlock automatically once confirmed.');
+          navigation.reset({ index: 0, routes: [{ name: 'Main', params: { entitlement: 'pending' } }] });
           return;
         }
       } else if (entitlement === 'pending') {

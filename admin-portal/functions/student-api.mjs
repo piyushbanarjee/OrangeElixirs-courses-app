@@ -171,6 +171,10 @@ export function createStudentApi({
     return 'none';
   };
   app.post('/account/session', route(async (req, res) => {
+    if (!req.reviewGrant) {
+      const consentSnap = await db.doc(`users/${req.uid}/consents/account`).get();
+      requireValue(consentSnap.exists, 'Accept the Terms and Privacy Policy before signing in.', 403);
+    }
     const result = await deletion.onSignIn(req.identity);
     const userRef = db.doc(`users/${req.uid}`);
     const time = now();
@@ -625,16 +629,39 @@ export function createStudentApi({
   app.post('/account/consent', route(async (req, res) => {
     const version = req.body.version === undefined ? 1 : req.body.version;
     requireValue(Number.isInteger(version) && version >= 1, 'Specify a valid consent version.');
+    const termsVersion = req.body.termsVersion === undefined ? null : req.body.termsVersion;
+    const privacyVersion = req.body.privacyVersion === undefined ? null : req.body.privacyVersion;
+    requireValue(termsVersion === null || (Number.isInteger(termsVersion) && termsVersion >= 1), 'Specify a valid terms version.');
+    requireValue(privacyVersion === null || (Number.isInteger(privacyVersion) && privacyVersion >= 1), 'Specify a valid privacy version.');
     const appVersion = typeof req.body.appVersion === 'string' ? req.body.appVersion.trim() : '';
     requireValue(appVersion.length <= 32, 'Invalid app version.');
     const acceptedAt = new Date(now()).toISOString();
     const record = {
       type: 'account',
       version,
+      ...(termsVersion !== null ? { termsVersion } : {}),
+      ...(privacyVersion !== null ? { privacyVersion } : {}),
       acceptedAt,
       ...(appVersion ? { appVersion } : {}),
     };
-    await db.doc(`users/${req.uid}/consents/account`).set(record);
+    const writes = [db.doc(`users/${req.uid}/consents/account`).set(record)];
+    if (termsVersion !== null) {
+      writes.push(db.doc(`users/${req.uid}/consents/terms`).set({
+        type: 'terms',
+        version: termsVersion,
+        acceptedAt,
+        ...(appVersion ? { appVersion } : {}),
+      }));
+    }
+    if (privacyVersion !== null) {
+      writes.push(db.doc(`users/${req.uid}/consents/privacy`).set({
+        type: 'privacy',
+        version: privacyVersion,
+        acceptedAt,
+        ...(appVersion ? { appVersion } : {}),
+      }));
+    }
+    await Promise.all(writes);
     res.json({ ok: true, ...record });
   }));
 

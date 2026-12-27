@@ -3,6 +3,7 @@ import { Linking, StyleSheet, Text, TextInput, TouchableOpacity, View } from 're
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { Ionicons } from '@expo/vector-icons';
 import { StudioButton, StudioScreen, studioStyles } from '../components/StudioScreen';
+import { useContentBundle } from '../hooks/useContentBundle';
 import { colors } from '../theme/colors';
 
 const MINOR_FLAG_KEY = 'age_gate_minor_until:v1';
@@ -15,6 +16,7 @@ const PUBLIC_LEGAL_BASE = process.env.EXPO_PUBLIC_PRIVACY_POLICY_URL
   : 'https://orangeelixirs.com';
 
 export default function AgeGateScreen({ navigation }) {
+  const { bundle } = useContentBundle();
   const [birthYear, setBirthYear] = useState('');
   const [ageVerified, setAgeVerified] = useState(false);
   const [blockedMinor, setBlockedMinor] = useState(false);
@@ -72,7 +74,19 @@ export default function AgeGateScreen({ navigation }) {
 
   const handleContinue = () => {
     if (!checked) return;
-    navigation.replace('SignUp', { intent: 'subscribe', consentAccepted: true, appVersion: APP_VERSION });
+    const termsVersion = Number.isInteger(bundle.legal?.terms?.version) && bundle.legal.terms.version >= 1
+      ? bundle.legal.terms.version
+      : null;
+    const privacyVersion = Number.isInteger(bundle.legal?.privacy?.version) && bundle.legal.privacy.version >= 1
+      ? bundle.legal.privacy.version
+      : null;
+    navigation.replace('SignUp', {
+      intent: 'subscribe',
+      consentAccepted: true,
+      appVersion: APP_VERSION,
+      termsVersion,
+      privacyVersion,
+    });
   };
 
   if (checkingFlag) {

@@ -86,7 +86,8 @@ describe('Student learning service', { skip: !process.env.FIRESTORE_EMULATOR_HOS
     const removalApp = createStudentApi({ db, auth, now: () => clock, logger: console });
     const remove = token => request(removalApp).post('/account/deletion-request')
       .set('Authorization', 'Bearer ' + token).send({ confirm: true });
-    // H9: /account/session succeeds with stale auth_time when no deletion is pending.
+    // H9: /account/session succeeds with stale auth_time when no deletion is pending (after consent).
+    await db.doc('users/alice/consents/account').set({ type: 'account', version: 1, acceptedAt: new Date(clock).toISOString() });
     await request(removalApp).post('/account/session').set('Authorization', 'Bearer old').send({}).expect(200)
       .expect(response => assert.equal(response.body.deletionCancelled, false));
 
@@ -343,6 +344,7 @@ describe('Student learning service', { skip: !process.env.FIRESTORE_EMULATOR_HOS
     await request(profileApp).post('/account/profile').set('Authorization', 'Bearer alice').send({ displayName: 'Rahul @admin' }).expect(400);
     await request(profileApp).post('/account/profile').set('Authorization', 'Bearer alice').send({ displayName: 'Rahul fuck' }).expect(400);
 
+    await db.doc('users/bypass/consents/account').set({ type: 'account', version: 1, acceptedAt: new Date(clock).toISOString() });
     const sessionRes = await request(profileApp).post('/account/session')
       .set('Authorization', 'Bearer bypass')
       .send({})
@@ -507,11 +509,15 @@ describe('Student learning service', { skip: !process.env.FIRESTORE_EMULATOR_HOS
     assert.equal(consentDoc.appVersion, '1.2.3');
     assert.ok(consentDoc.acceptedAt);
 
-    await as('post', '/account/consent').send({ version: 1, appVersion: '1.2.3' }).expect(200);
+    await as('post', '/account/consent').send({ version: 1, termsVersion: 2, privacyVersion: 1, appVersion: '1.2.3' }).expect(200);
     const accountConsent = (await db.doc('users/alice/consents/account').get()).data();
     assert.equal(accountConsent.version, 1);
+    assert.equal(accountConsent.termsVersion, 2);
+    assert.equal(accountConsent.privacyVersion, 1);
     assert.equal(accountConsent.appVersion, '1.2.3');
     assert.ok(accountConsent.acceptedAt);
+    assert.equal((await db.doc('users/alice/consents/terms').get()).data().version, 2);
+    assert.equal((await db.doc('users/alice/consents/privacy').get()).data().version, 1);
 
     const statusAfter = await as('get', '/legal/status').expect(200);
     const termsAfter = statusAfter.body.items.find(i => i.type === 'terms');
@@ -528,15 +534,18 @@ describe('Student learning service', { skip: !process.env.FIRESTORE_EMULATOR_HOS
     const subApp = createStudentApi({ db, auth, chapterCourseId: 'course', now: () => clock });
     const call = (method, path, uid) => request(subApp)[method](path).set('Authorization', `Bearer ${uid}`);
 
+    await call('post', '/account/session', 'no-consent-user').expect(403);
+
+    await call('post', '/account/consent', 'cancel-user').send({ version: 1, termsVersion: 2, privacyVersion: 1, appVersion: '1.0.0' }).expect(200);
     const freshSession = await call('post', '/account/session', 'cancel-user').expect(200);
     assert.equal(freshSession.body.entitlement, 'none');
-    await db.doc('users/cancel-user/consents/account').set({ type: 'account', version: 1, acceptedAt: new Date(clock).toISOString() });
 
     await call('post', '/account/discard', 'cancel-user').expect(200);
     assert.equal((await db.doc('users/cancel-user').get()).exists, false);
     assert.equal((await db.doc('users/cancel-user/consents/account').get()).exists, false);
     assert.ok(deletedAuthUids.includes('cancel-user'));
 
+    await call('post', '/account/consent', 'pending-user').send({ version: 1, appVersion: '1.0.0' }).expect(200);
     await call('post', '/account/session', 'pending-user').expect(200);
     const pendingRes = await call('post', '/account/pending', 'pending-user').expect(200);
     assert.ok(Date.parse(pendingRes.body.pendingUntil) > clock);
@@ -544,6 +553,7 @@ describe('Student learning service', { skip: !process.env.FIRESTORE_EMULATOR_HOS
     assert.equal(pendingSession.body.entitlement, 'pending');
     await call('post', '/account/discard', 'pending-user').expect(409);
 
+    await call('post', '/account/consent', 'buyer-user').send({ version: 1, appVersion: '1.0.0' }).expect(200);
     await call('post', '/account/session', 'buyer-user').expect(200);
     await db.doc('users/buyer-user/purchases/p1').set({ status: 'completed', purchasedAt: new Date(clock).toISOString() });
     await call('post', '/account/discard', 'buyer-user').expect(409);
@@ -557,19 +567,26 @@ describe('Student learning service', { skip: !process.env.FIRESTORE_EMULATOR_HOS
     assert.equal(lapsedSession.body.entitlement, 'lapsed');
 
     const oldIso = new Date(clock - 49 * 60 * 60 * 1000).toISOString();
+    const olderIso = new Date(clock - 50 * 60 * 60 * 1000).toISOString();
+    const ancientIso = new Date(clock - 15 * 24 * 60 * 60 * 1000).toISOString();
     await db.doc('users/abandoned-old').set({ uid: 'abandoned-old', createdAt: oldIso });
+    await db.doc('users/abandoned-page2').set({ uid: 'abandoned-page2', createdAt: olderIso });
+    await db.doc('users/too-old-skip').set({ uid: 'too-old-skip', createdAt: ancientIso });
     await db.doc('users/pending-old').set({ uid: 'pending-old', createdAt: oldIso, pendingUntil: new Date(clock + 86400000).toISOString() });
     await db.doc('users/buyer-old').set({ uid: 'buyer-old', createdAt: oldIso });
     await db.doc('users/buyer-old/purchases/p1').set({ status: 'completed' });
     await db.doc('users/reviewer-old').set({ uid: 'reviewer-old', createdAt: oldIso });
     await db.doc('review_access/reviewer-old').set({ courseId: 'course', chapterId: 'ch1', expiresAtMs: clock + 86400000 });
 
-    const cleanupRes = await cleanupAbandonedAccounts({ db, auth, now: () => clock });
-    assert.ok(cleanupRes.deleted >= 1);
+    const cleanupRes = await cleanupAbandonedAccounts({ db, auth, pageSize: 2, now: () => clock });
+    assert.ok(cleanupRes.deleted >= 2);
     assert.equal((await db.doc('users/abandoned-old').get()).exists, false);
+    assert.equal((await db.doc('users/abandoned-page2').get()).exists, false);
+    assert.equal((await db.doc('users/too-old-skip').get()).exists, true);
     assert.equal((await db.doc('users/pending-old').get()).exists, true);
     assert.equal((await db.doc('users/buyer-old').get()).exists, true);
     assert.equal((await db.doc('users/reviewer-old').get()).exists, true);
     assert.ok(deletedAuthUids.includes('abandoned-old'));
+    assert.ok(deletedAuthUids.includes('abandoned-page2'));
   });
 });

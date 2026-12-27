@@ -57,3 +57,38 @@ test('publicContent returns 200 with ETag & Cache-Control, 304 on If-None-Match,
   await handler({ method: 'POST', get: () => undefined }, res3);
   assert.equal(res3.statusCode, 405);
 });
+
+test('publicContent caches bundle in memory for 60 seconds', async () => {
+  let calls = 0;
+  let clock = 1_000_000;
+  const handler = createPublicContentHandler({
+    cacheTtlMs: 60000,
+    now: () => clock,
+    readBundle: async () => {
+      calls++;
+      return {
+        generatedAt: new Date(clock).toISOString(),
+        content: { home: { title: `v${calls}`, body: 'Hello', status: 'published', revision: calls } },
+        announcements: [],
+        legal: {},
+      };
+    },
+  });
+
+  const first = makeRes();
+  await handler({ method: 'GET', get: () => undefined }, first);
+  assert.equal(JSON.parse(first.body).content.home.title, 'v1');
+  assert.equal(calls, 1);
+
+  clock += 30000;
+  const second = makeRes();
+  await handler({ method: 'GET', get: () => undefined }, second);
+  assert.equal(JSON.parse(second.body).content.home.title, 'v1');
+  assert.equal(calls, 1);
+
+  clock += 30001;
+  const third = makeRes();
+  await handler({ method: 'GET', get: () => undefined }, third);
+  assert.equal(JSON.parse(third.body).content.home.title, 'v2');
+  assert.equal(calls, 2);
+});

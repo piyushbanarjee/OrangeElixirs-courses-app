@@ -187,7 +187,9 @@ async function purgeAccount({ db, auth, uid, appleRefreshToken, revokeAppleToken
   if (account) await auth.deleteUser(uid);
 }
 
-const ABANDONED_ACCOUNT_AGE_MS = 48 * 60 * 60 * 1000;
+const ABANDONED_MIN_AGE_MS = 48 * 60 * 60 * 1000;
+const ABANDONED_MAX_AGE_MS = 14 * 24 * 60 * 60 * 1000;
+const ABANDONED_PAGE_SIZE = 50;
 
 function parsePendingUntil(value) {
   if (typeof value === 'number' && Number.isFinite(value)) return value;
@@ -198,48 +200,65 @@ function parsePendingUntil(value) {
   return 0;
 }
 
-export async function cleanupAbandonedAccounts({ db, auth, now = Date.now, logger = console }) {
+export async function cleanupAbandonedAccounts({ db, auth, now = Date.now, pageSize = ABANDONED_PAGE_SIZE, logger = console }) {
   const time = now();
-  const cutoffIso = new Date(time - ABANDONED_ACCOUNT_AGE_MS).toISOString();
-  const snap = await db.collection('users').where('createdAt', '<=', cutoffIso).limit(50).get();
+  const minCreatedIso = new Date(time - ABANDONED_MAX_AGE_MS).toISOString();
+  const maxCreatedIso = new Date(time - ABANDONED_MIN_AGE_MS).toISOString();
   let deleted = 0;
   let skipped = 0;
-  for (const docSnap of snap.docs) {
-    const uid = docSnap.id;
-    const data = docSnap.data() || {};
-    const pendingUntilMs = parsePendingUntil(data.pendingUntil);
-    if (pendingUntilMs > time) {
-      skipped++;
-      continue;
-    }
-    const [staffSnap, reviewSnap, purchaseSnap, enrollmentSnap] = await Promise.all([
-      db.doc('staff/' + uid).get(),
-      db.doc('review_access/' + uid).get(),
-      db.collection(`users/${uid}/purchases`).limit(1).get(),
-      db.collection(`users/${uid}/enrollments`).limit(1).get(),
-    ]);
-    if (
-      (staffSnap.exists && staffSnap.data()?.active !== false) ||
-      reviewSnap.exists ||
-      !purchaseSnap.empty ||
-      !enrollmentSnap.empty
-    ) {
-      skipped++;
-      continue;
-    }
-    try {
-      await db.recursiveDelete(db.doc('users/' + uid));
-      await db.doc('sandbox_testers/' + uid).delete().catch(() => {});
-      try {
-        await auth.deleteUser(uid);
-      } catch (error) {
-        if (error.code !== 'auth/user-not-found') throw error;
+  let lastDoc = null;
+
+  while (true) {
+    let query = db.collection('users')
+      .where('createdAt', '>=', minCreatedIso)
+      .where('createdAt', '<=', maxCreatedIso)
+      .orderBy('createdAt')
+      .limit(pageSize);
+    if (lastDoc) query = query.startAfter(lastDoc);
+    const snap = await query.get();
+    if (snap.empty) break;
+
+    for (const docSnap of snap.docs) {
+      const uid = docSnap.id;
+      const data = docSnap.data() || {};
+      const pendingUntilMs = parsePendingUntil(data.pendingUntil);
+      if (pendingUntilMs > time) {
+        skipped++;
+        continue;
       }
-      deleted++;
-    } catch (error) {
-      logger.error('Abandoned account cleanup failed', { uid, code: error.code || 'unknown' });
-      skipped++;
+      const [staffSnap, reviewSnap, purchaseSnap, enrollmentSnap] = await Promise.all([
+        db.doc('staff/' + uid).get(),
+        db.doc('review_access/' + uid).get(),
+        db.collection(`users/${uid}/purchases`).limit(1).get(),
+        db.collection(`users/${uid}/enrollments`).limit(1).get(),
+      ]);
+      if (
+        (staffSnap.exists && staffSnap.data()?.active !== false) ||
+        reviewSnap.exists ||
+        !purchaseSnap.empty ||
+        !enrollmentSnap.empty
+      ) {
+        skipped++;
+        continue;
+      }
+      try {
+        await db.recursiveDelete(db.doc('users/' + uid));
+        await db.doc('sandbox_testers/' + uid).delete().catch(() => {});
+        try {
+          await auth.deleteUser(uid);
+        } catch (error) {
+          if (error.code !== 'auth/user-not-found') throw error;
+        }
+        deleted++;
+      } catch (error) {
+        logger.error('Abandoned account cleanup failed', { uid, code: error.code || 'unknown' });
+        skipped++;
+      }
     }
+
+    if (snap.docs.length < pageSize) break;
+    lastDoc = snap.docs.at(-1);
   }
+
   return { deleted, skipped };
 }

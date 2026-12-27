@@ -2,7 +2,9 @@ import React, { useEffect } from 'react';
 import { View, Text, StyleSheet, ActivityIndicator } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { pinStore } from '../security/pin';
-import { lockSession } from '../security/session';
+import { clearBiometricPref } from '../security/biometrics';
+import { lockSession, unlockSession } from '../security/session';
+import { studentApi } from '../services/studentApi';
 import { onAuthStateChanged } from 'firebase/auth';
 import { auth } from '../config/firebase';
 import { colors } from '../theme/colors';
@@ -12,33 +14,43 @@ export default function SplashScreen({ navigation }) {
     lockSession();
     let timer;
     let active = true;
-    // Listen for Firebase auth state initialization
     const unsubscribe = onAuthStateChanged(auth, async (user) => {
-      // Timeout to show the beautiful branded splash screen for a moment
       clearTimeout(timer);
       timer = setTimeout(async () => {
         if (!active) return;
-        if (user) {
-          // 1. User is authenticated, check if they have configured a PIN
-          try {
-            // The old device-wide PIN cannot safely be assigned to an account.
-            await AsyncStorage.removeItem('user_pin');
-            const savedPin = await pinStore.hasPin(user.uid);
+        if (!user) {
+          navigation.replace('Main');
+          return;
+        }
+        try {
+          await AsyncStorage.removeItem('user_pin');
+          const session = await studentApi('/account/session', {});
+          if (!active || auth.currentUser?.uid !== user.uid) return;
+          const entitlement = session?.entitlement || 'none';
+          if (entitlement === 'active') {
+            const [savedPin, skipped] = await Promise.all([
+              pinStore.hasPin(user.uid),
+              AsyncStorage.getItem(`pin_offer_skipped:${user.uid}`).catch(() => null),
+            ]);
             if (!active || auth.currentUser?.uid !== user.uid) return;
             if (savedPin) {
               navigation.replace('PinLogin');
             } else if (!user.displayName) {
               navigation.replace('ChooseName');
+            } else if (skipped === '1') {
+              unlockSession(user.uid);
+              navigation.replace('Main');
             } else {
               navigation.replace('PinSetup');
             }
-          } catch (err) {
-            console.error('Error checking PIN on boot:', err);
-            if (active) navigation.replace('SignUp');
+          } else {
+            await pinStore.clearPin(user.uid).catch(() => {});
+            await clearBiometricPref(user.uid);
+            unlockSession(user.uid);
+            navigation.replace('Main', { entitlement });
           }
-        } else {
-          // 2. User is guest -> Must authenticate first
-          navigation.replace('SignUp');
+        } catch (err) {
+          if (active) navigation.replace('Main');
         }
       }, 1500);
     });

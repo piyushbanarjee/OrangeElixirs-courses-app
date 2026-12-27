@@ -78,6 +78,13 @@
         "**/node_modules/**"
       ],
       "rewrites": [
+        {
+          "source": "/bundle.json",
+          "function": {
+            "functionId": "publicContent",
+            "region": "asia-south1"
+          }
+        },
         { "source": "/privacy", "destination": "/index.html" },
         { "source": "/terms", "destination": "/index.html" },
         { "source": "/refund", "destination": "/index.html" },

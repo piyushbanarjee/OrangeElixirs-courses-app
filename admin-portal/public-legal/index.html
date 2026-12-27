@@ -30,7 +30,7 @@
         app.innerHTML = '<h1>Not found</h1><p>Select a document from the navigation above.</p>';
         return;
       }
-      const bundleUrl = 'https://storage.googleapis.com/orange-elixirs.firebasestorage.app/public/content-bundle.json';
+      const bundleUrl = '/bundle.json';
       try {
         const res = await fetch(bundleUrl, { cache: 'default' });
         if (!res.ok) throw new Error('Unavailable');

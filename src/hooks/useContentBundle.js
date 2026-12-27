@@ -6,7 +6,9 @@ import { studentApi } from '../services/studentApi';
 const CACHE_KEY = 'content_bundle_cache:v1';
 const ETAG_KEY = 'content_bundle_etag:v1';
 const LAST_SEEN_KEY = 'updates_last_seen_at:v1';
-const PUBLIC_BUNDLE_URL = `https://storage.googleapis.com/${app.options.storageBucket || 'orange-elixirs.firebasestorage.app'}/public/content-bundle.json`;
+const PUBLIC_BUNDLE_URL = process.env.EXPO_PUBLIC_CONTENT_URL
+  ? `${process.env.EXPO_PUBLIC_CONTENT_URL.replace(/\/$/, '')}/bundle.json`
+  : `https://asia-south1-${app.options.projectId || 'orange-elixirs'}.cloudfunctions.net/publicContent`;
 
 export const DEFAULT_CONTENT_BUNDLE = {
   content: {

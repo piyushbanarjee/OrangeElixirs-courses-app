@@ -33,3 +33,8 @@ export async function setBiometricEnabled(uid, enabled) {
   if (!uid) return;
   await AsyncStorage.setItem(prefKey(uid), enabled ? '1' : '0');
 }
+
+export async function clearBiometricPref(uid) {
+  if (!uid) return;
+  await AsyncStorage.removeItem(prefKey(uid)).catch(() => {});
+}

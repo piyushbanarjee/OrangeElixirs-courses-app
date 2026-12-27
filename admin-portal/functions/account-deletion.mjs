@@ -186,3 +186,60 @@ async function purgeAccount({ db, auth, uid, appleRefreshToken, revokeAppleToken
   await db.recursiveDelete(db.doc('users/' + uid));
   if (account) await auth.deleteUser(uid);
 }
+
+const ABANDONED_ACCOUNT_AGE_MS = 48 * 60 * 60 * 1000;
+
+function parsePendingUntil(value) {
+  if (typeof value === 'number' && Number.isFinite(value)) return value;
+  if (typeof value === 'string') {
+    const parsed = Date.parse(value);
+    if (Number.isFinite(parsed)) return parsed;
+  }
+  return 0;
+}
+
+export async function cleanupAbandonedAccounts({ db, auth, now = Date.now, logger = console }) {
+  const time = now();
+  const cutoffIso = new Date(time - ABANDONED_ACCOUNT_AGE_MS).toISOString();
+  const snap = await db.collection('users').where('createdAt', '<=', cutoffIso).limit(50).get();
+  let deleted = 0;
+  let skipped = 0;
+  for (const docSnap of snap.docs) {
+    const uid = docSnap.id;
+    const data = docSnap.data() || {};
+    const pendingUntilMs = parsePendingUntil(data.pendingUntil);
+    if (pendingUntilMs > time) {
+      skipped++;
+      continue;
+    }
+    const [staffSnap, reviewSnap, purchaseSnap, enrollmentSnap] = await Promise.all([
+      db.doc('staff/' + uid).get(),
+      db.doc('review_access/' + uid).get(),
+      db.collection(`users/${uid}/purchases`).limit(1).get(),
+      db.collection(`users/${uid}/enrollments`).limit(1).get(),
+    ]);
+    if (
+      (staffSnap.exists && staffSnap.data()?.active !== false) ||
+      reviewSnap.exists ||
+      !purchaseSnap.empty ||
+      !enrollmentSnap.empty
+    ) {
+      skipped++;
+      continue;
+    }
+    try {
+      await db.recursiveDelete(db.doc('users/' + uid));
+      await db.doc('sandbox_testers/' + uid).delete().catch(() => {});
+      try {
+        await auth.deleteUser(uid);
+      } catch (error) {
+        if (error.code !== 'auth/user-not-found') throw error;
+      }
+      deleted++;
+    } catch (error) {
+      logger.error('Abandoned account cleanup failed', { uid, code: error.code || 'unknown' });
+      skipped++;
+    }
+  }
+  return { deleted, skipped };
+}

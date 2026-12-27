@@ -42,5 +42,15 @@ export function createChapterStorage(bucket, now = Date.now) {
       });
       return { bundleUrl: prefix + path, cacheControl: 'public, max-age=300' };
     },
+    async readPublicBundle() {
+      const file = bucket.file('public/content-bundle.json');
+      try {
+        const [bytes] = await file.download();
+        return JSON.parse(bytes.toString('utf8'));
+      } catch (error) {
+        if (error?.code === 404 || error?.code === 'ENOENT') return null;
+        throw error;
+      }
+    },
   };
 }

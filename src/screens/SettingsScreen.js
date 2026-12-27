@@ -5,7 +5,8 @@ import { auth } from '../config/firebase';
 import { confirmAccountIdentity, linkIdentity } from '../services/accountIdentity';
 import { studentApi } from '../services/studentApi';
 import { clearUserPdfCache } from '../services/pdfCache';
-import { getBiometricAvailability, isBiometricEnabled, setBiometricEnabled } from '../security/biometrics';
+import { clearBiometricPref, getBiometricAvailability, isBiometricEnabled, setBiometricEnabled } from '../security/biometrics';
+import { pinStore } from '../security/pin';
 import { lockSession } from '../security/session';
 import { resetPurchases } from '../services/purchases';
 import { StudioButton, StudioScreen, studio, studioStyles } from '../components/StudioScreen';
@@ -13,11 +14,15 @@ import { colors } from '../theme/colors';
 
 async function leaveAccount(navigation) {
   const uid = auth.currentUser?.uid;
-  if (uid) await clearUserPdfCache(uid).catch(() => {});
+  if (uid) {
+    await clearUserPdfCache(uid).catch(() => {});
+    await pinStore.clearPin(uid).catch(() => {});
+    await clearBiometricPref(uid);
+  }
   await resetPurchases();
   await signOut(auth);
   lockSession();
-  navigation.reset({ index: 0, routes: [{ name: 'SignUp' }] });
+  navigation.reset({ index: 0, routes: [{ name: 'Main' }] });
 }
 
 export function AccountSettingsScreen({ navigation }) {

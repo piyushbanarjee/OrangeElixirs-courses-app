@@ -14,6 +14,7 @@ import LegalConsentScreen from '../screens/LegalConsentScreen';
 
 
 import SplashScreen from '../screens/SplashScreen';
+import AgeGateScreen from '../screens/AgeGateScreen';
 import SignUpScreen from '../screens/SignUpScreen';
 import ChooseNameScreen from '../screens/ChooseNameScreen';
 import HomeScreen from '../screens/HomeScreen';
@@ -39,12 +40,14 @@ const navigationTheme = {
     colors: { ...DefaultTheme.colors, background: colors.background, card: colors.background, text: colors.textDark },
 };
 
-function MainTabs(){
+function MainTabs({ navigation, route }){
     const [pendingConsents, setPendingConsents] = React.useState([]);
+    const [signedIn, setSignedIn] = React.useState(() => Boolean(auth.currentUser));
     const { unreadAnnouncements } = useContentBundle();
 
     React.useEffect(() => {
         const stopAuth = onAuthStateChanged(auth, user => {
+            setSignedIn(Boolean(user));
             if (!user) { setPendingConsents([]); return; }
             studentApi('/legal/status')
                 .then(res => setPendingConsents((res?.items || []).filter(i => i.needsAcceptance)))
@@ -53,8 +56,14 @@ function MainTabs(){
         return () => stopAuth();
     }, []);
 
-    if (pendingConsents.length > 0) {
-        return <LegalConsentScreen items={pendingConsents} onAccepted={() => setPendingConsents([])}/>;
+    if (signedIn && pendingConsents.length > 0) {
+        return (
+            <LegalConsentScreen
+                items={pendingConsents}
+                onAccepted={() => setPendingConsents([])}
+                onDecline={() => navigation.reset({ index: 0, routes: [{ name: 'Main' }] })}
+            />
+        );
     }
 
     const totalUnread = unreadAnnouncements;
@@ -79,15 +88,14 @@ function MainTabs(){
             },
         })}
         >
-            <Tab.Screen name = "Home" component = {HomeScreen}/>
+            <Tab.Screen name = "Home" component = {HomeScreen} initialParams={{ entitlement: route?.params?.entitlement }}/>
             <Tab.Screen name = "Course" component={CoursesScreen}/>
             <Tab.Screen name = "Updates" component={NotificationsScreen} options={{ tabBarBadge: totalUnread > 0 ? (totalUnread > 99 ? '99+' : totalUnread) : undefined }}/>
-            <Tab.Screen name = "Profile" component={ProfileScreen}/> 
+            {signedIn && <Tab.Screen name = "Profile" component={ProfileScreen}/>}
         </Tab.Navigator>
     );
 }
 
-const ProtectedMain = protectScreen(MainTabs);
 const ProtectedSettings = protectScreen(SettingsScreen);
 const ProtectedAccount = protectScreen(AccountSettingsScreen);
 const ProtectedPdf = protectScreen(PdfViewerScreen);
@@ -117,11 +125,12 @@ export default function AppNavigator(){
         <NavigationContainer ref={navigationRef} theme={navigationTheme}>
             <Stack.Navigator screenOptions={{headerShown:false}}>
                 <Stack.Screen name= "Splash" component={SplashScreen}/>
+                <Stack.Screen name= "AgeGate" component={AgeGateScreen} options={{ headerShown: true, title: 'Before you continue' }}/>
                 <Stack.Screen name= "SignUp" component={SignUpScreen}/>
                 <Stack.Screen name="ChooseName" component={ChooseNameScreen}/>
                 <Stack.Screen name="ReviewerSignIn" component={ReviewerSignInScreen}
                     options={{ headerShown: true, title: 'Sign-in help' }}/>
-                <Stack.Screen name= "Main" component={ProtectedMain}/>
+                <Stack.Screen name= "Main" component={MainTabs}/>
                 <Stack.Screen name="PinSetup" component={PinSetupScreen} />
                 <Stack.Screen name="PinLogin" component={PinLoginScreen} options={{ gestureEnabled: false }} />
                 <Stack.Screen name="Settings" component={ProtectedSettings} options={{ headerShown: true, title: 'Settings' }}/>

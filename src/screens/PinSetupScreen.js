@@ -5,6 +5,7 @@ import {
   StyleSheet,
   TouchableOpacity,
 } from 'react-native';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import { auth } from '../config/firebase';
 import { pinStore } from '../security/pin';
 import { canChangePin, consumePendingNavigation, finishPinChange, unlockSession } from '../security/session';
@@ -98,6 +99,34 @@ export default function PinSetupScreen({ navigation }) {
     return () => { active = false; clearTimeout(timer); };
   }, [pin, step]);
 
+  const finishAndOpen = (uid) => {
+    finishPinChange();
+    unlockSession(uid);
+    identifyPurchases(uid).catch(() => {});
+    const pending = consumePendingNavigation();
+    if (pending?.name === 'Main') {
+      navigation.reset({ index: 0, routes: [{ name: 'Main', params: pending.params }] });
+    } else if (pending?.name) {
+      navigation.reset({
+        index: 1,
+        routes: [{ name: 'Main' }, { name: pending.name, params: pending.params }],
+      });
+    } else {
+      navigation.reset({ index: 0, routes: [{ name: 'Main' }] });
+    }
+  };
+
+  const handleSkip = async () => {
+    if (busy) return;
+    const uid = auth.currentUser?.uid;
+    if (!uid) {
+      navigation.reset({ index: 0, routes: [{ name: 'Main' }] });
+      return;
+    }
+    await AsyncStorage.setItem(`pin_offer_skipped:${uid}`, '1').catch(() => {});
+    finishAndOpen(uid);
+  };
+
   const dots = [0, 1, 2, 3];
   const numbers = [
     ['1', '2', '3'],
@@ -167,6 +196,16 @@ export default function PinSetupScreen({ navigation }) {
           </View>
         ))}
       </View>
+
+      {/* Skip */}
+      <TouchableOpacity
+        accessibilityRole="button"
+        style={styles.skipButton}
+        onPress={handleSkip}
+        disabled={busy}
+      >
+        <Text style={styles.skipText}>Skip for now</Text>
+      </TouchableOpacity>
 
       {/* Glow */}
       <View style={styles.glow} pointerEvents="none" />
@@ -250,6 +289,18 @@ const styles = StyleSheet.create({
   deleteText: {
     fontSize: 20,
     color: colors.textDark,
+  },
+  skipButton: {
+    marginTop: 28,
+    minHeight: 44,
+    justifyContent: 'center',
+    paddingHorizontal: 20,
+  },
+  skipText: {
+    fontSize: 15,
+    fontWeight: '600',
+    color: colors.primary,
+    textDecorationLine: 'underline',
   },
   glow: {
     position: 'absolute',

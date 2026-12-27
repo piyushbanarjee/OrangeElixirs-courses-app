@@ -5,10 +5,11 @@ import { getFirestore } from 'firebase-admin/firestore';
 import { getStorage } from 'firebase-admin/storage';
 import { onRequest } from 'firebase-functions/v2/https';
 import { onSchedule } from 'firebase-functions/v2/scheduler';
-import { createAppleTokenManager, processDueAccountDeletions } from './account-deletion.mjs';
+import { cleanupAbandonedAccounts, createAppleTokenManager, processDueAccountDeletions } from './account-deletion.mjs';
 import { defineSecret, defineString } from 'firebase-functions/params';
 import { createApi } from './api.mjs';
 import { createChapterStorage } from './chapter-storage.mjs';
+import { createPublicContentHandler } from './public-content.mjs';
 import { createStudentApi } from './student-api.mjs';
 import { createPurchaseWebhook } from './purchase-webhook.mjs';
 
@@ -52,6 +53,7 @@ const lazyStorage = {
   ownsPdf: value => getChapterStorage().ownsPdf(value),
   signMedia: (path, expiresAt) => getChapterStorage().signMedia(path, expiresAt),
   uploadPublicBundle: payload => getChapterStorage().uploadPublicBundle(payload),
+  readPublicBundle: () => getChapterStorage().readPublicBundle(),
 };
 
 const getStoreProducts = () => ({
@@ -125,6 +127,10 @@ export const completeAccountDeletions = deletionWorkerEnabled ? onSchedule({
   schedule: 'every 60 minutes', region: 'asia-south1', timeoutSeconds: 540, maxInstances: 1, secrets: [applePrivateKey],
 }, () => processDueAccountDeletions({ db, auth: getAuth(), appleTokens: getAppleTokens() })) : undefined;
 
+export const cleanupAbandonedAccountsJob = onSchedule({
+  schedule: 'every 24 hours', region: 'asia-south1', timeoutSeconds: 300, maxInstances: 1,
+}, () => cleanupAbandonedAccounts({ db, auth: getAuth() }));
+
 function configurePurchaseWebhook() {
   const revenueCatSecret = defineSecret('REVENUECAT_WEBHOOK_SECRET');
   const handler = createPurchaseWebhook({
@@ -142,3 +148,14 @@ function configurePurchaseWebhook() {
 }
 
 export const purchaseWebhook = webhookEnabled ? configurePurchaseWebhook() : undefined;
+
+const publicContentHandler = createPublicContentHandler({
+  readBundle: () => lazyStorage.readPublicBundle(),
+});
+
+export const publicContent = onRequest({
+  region: 'asia-south1',
+  memory: '256MiB',
+  maxInstances: 3,
+  timeoutSeconds: 15,
+}, publicContentHandler);

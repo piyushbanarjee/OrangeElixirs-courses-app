@@ -14,7 +14,7 @@ import { colors } from '../theme/colors';
 
 const SUPPORT_EMAIL = process.env.EXPO_PUBLIC_SUPPORT_EMAIL || 'support@orangeelixirs.com';
 
-export default function HomeScreen({ navigation }) {
+export default function HomeScreen({ navigation, route }) {
   const { course, loading, error, reload, clockOffset } = useCourse('orange-elixirs-course');
   const { bundle } = useContentBundle();
   const [lastRead, setLastRead] = useState(null);
@@ -23,7 +23,10 @@ export default function HomeScreen({ navigation }) {
 
   const uid = auth.currentUser?.uid || '';
   const access = remainingAccess(course?.access, Date.now() + clockOffset);
-  const active = access.state === 'active';
+  const active = Boolean(uid) && access.state === 'active';
+  const paramEntitlement = route?.params?.entitlement || '';
+  const isLapsed = Boolean(uid) && (access.state === 'expired' || access.state === 'revoked' || paramEntitlement === 'lapsed');
+  const isPending = Boolean(uid) && !active && !isLapsed && paramEntitlement === 'pending';
   const latestAnnouncement = bundle.announcements?.[0] || null;
   const chapters = (course?.modules || []).filter(m => m.hasPdf).sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
   const freeChapters = chapters.filter(m => m.isFree);
@@ -133,6 +136,31 @@ export default function HomeScreen({ navigation }) {
             onPress={() => Linking.openURL(`mailto:${SUPPORT_EMAIL}`).catch(() => navigation.navigate('Settings'))}
           />
         </>
+      ) : isPending ? (
+        <View style={styles.heroCard}>
+          <Text style={styles.kicker}>Payment pending</Text>
+          <Text accessibilityRole="header" style={studioStyles.heading}>
+            Confirming your subscription
+          </Text>
+          <Text style={studioStyles.body}>
+            The store is still processing your payment. Access will unlock automatically once confirmed.
+          </Text>
+          <StudioButton title="Check status" onPress={reload} />
+          <StudioButton title="Restore purchases" secondary onPress={() => navigation.navigate('Course')} />
+        </View>
+      ) : isLapsed ? (
+        <View style={styles.heroCard}>
+          <Text style={styles.kicker}>Subscription ended</Text>
+          <Text accessibilityRole="header" style={studioStyles.heading}>
+            Renew your access
+          </Text>
+          <Text style={studioStyles.body}>
+            {priceString ? `${priceString}/month · ` : 'Monthly subscription · '}
+            Renew to unlock all chapters and continue reading.
+          </Text>
+          <StudioButton title="Renew" onPress={() => navigation.navigate('Course')} />
+          <StudioButton title="Restore purchases" secondary onPress={() => navigation.navigate('Course')} />
+        </View>
       ) : (
         <>
           <View style={styles.heroCard}>
@@ -213,8 +241,20 @@ export default function HomeScreen({ navigation }) {
                 <StudioButton
                   title={loading && !course ? 'Loading…' : `Subscribe${priceString ? ` · ${priceString}/mo` : ''}`}
                   disabled={loading && !course}
-                  onPress={() => navigation.navigate('Course')}
+                  onPress={() => navigation.navigate('AgeGate')}
                 />
+                <StudioButton
+                  title="Restore"
+                  secondary
+                  onPress={() => navigation.navigate('SignUp', { intent: 'returning' })}
+                />
+                <TouchableOpacity
+                  accessibilityRole="button"
+                  style={styles.returningLink}
+                  onPress={() => navigation.navigate('SignUp', { intent: 'returning' })}
+                >
+                  <Text style={styles.returningText}>Already subscribed? Sign in</Text>
+                </TouchableOpacity>
               </>
             )}
           </View>
@@ -267,4 +307,6 @@ const styles = StyleSheet.create({
     borderColor: studio.line,
   },
   freeRowText: { flex: 1, fontSize: 14, fontWeight: '600', color: colors.textPrimary },
+  returningLink: { minHeight: 44, justifyContent: 'center', alignItems: 'center' },
+  returningText: { color: colors.brandPrimary, fontSize: 14, fontWeight: '600', textDecorationLine: 'underline' },
 });

@@ -3,7 +3,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { applyTesterGrant, testerEmail, testerGrantRef } from './tester-grants.mjs';
 import { AppError, requireValue, id, validateDisplayName, userTagForUid, APP_CONTENT_KEYS, LEGAL_DOC_TYPES } from './domain.mjs';
 import { createDeletionRequests } from './account-deletion.mjs';
-import { courseMetadata, hasChapterAccess, mediaVersionForChapter, normalizeChapters } from './course-access.mjs';
+import { accessState, courseMetadata, hasChapterAccess, mediaVersionForChapter, normalizeChapters } from './course-access.mjs';
 
 const DAY_MS = 86400000;
 const NAME_COOLDOWN_MS = 24 * 60 * 60 * 1000;
@@ -144,6 +144,32 @@ export function createStudentApi({
   app.post('/account/delete', route(async () => {
     throw new AppError(409, 'Update the app before requesting account deletion.');
   }));
+  const parsePendingUntil = value => {
+    if (typeof value === 'number' && Number.isFinite(value)) return value;
+    if (typeof value === 'string') {
+      const parsed = Date.parse(value);
+      if (Number.isFinite(parsed)) return parsed;
+    }
+    return 0;
+  };
+  const resolveAccountEntitlement = async (uid, time, userData, grant, email) => {
+    if (grant) return 'active';
+    const targetCourseId = chapterCourseId || 'orange-elixirs-course';
+    const enrollmentSnap = await enrollmentRef(uid, targetCourseId).get();
+    let enrollment = enrollmentSnap.exists ? enrollmentSnap.data() : null;
+    if (!enrollment) {
+      const anyEnrollment = await db.collection(`users/${uid}/enrollments`).limit(1).get();
+      if (!anyEnrollment.empty) enrollment = anyEnrollment.docs[0].data();
+    }
+    const tester = testerEmail(email);
+    const invitation = chapterCourseId && tester ? (await testerGrantRef(db, tester).get()).data() : null;
+    const resolved = applyTesterGrant(enrollment, invitation, targetCourseId, time);
+    const state = accessState(resolved, time);
+    if (state === 'active') return 'active';
+    if (parsePendingUntil(userData?.pendingUntil) > time) return 'pending';
+    if (state === 'expired' || state === 'revoked' || state === 'unavailable') return 'lapsed';
+    return 'none';
+  };
   app.post('/account/session', route(async (req, res) => {
     const result = await deletion.onSignIn(req.identity);
     const userRef = db.doc(`users/${req.uid}`);
@@ -161,7 +187,8 @@ export function createStudentApi({
         (existing.email ?? null) === email &&
         existing.displayName === displayName &&
         existing.tag === tag &&
-        (existing.photoURL ?? null) === photoURL;
+        (existing.photoURL ?? null) === photoURL &&
+        Boolean(existing.createdAt);
       if (!unchanged) {
         tx.set(userRef, {
           uid: req.uid,
@@ -170,12 +197,49 @@ export function createStudentApi({
           tag,
           photoURL,
           ...(!snap.exists ? { role: 'user' } : {}),
+          ...(!existing?.createdAt ? { createdAt: new Date(time).toISOString() } : {}),
           updatedAt: new Date(time).toISOString(),
         }, { merge: true });
       }
-      return { tag, displayName, profileWritten: !unchanged };
+      return { tag, displayName, profileWritten: !unchanged, userData: existing };
     });
-    res.json({ ...result, ...saved });
+    const entitlement = await resolveAccountEntitlement(req.uid, time, saved.userData, req.reviewGrant, req.identity.email);
+    res.json({ ...result, tag: saved.tag, displayName: saved.displayName, profileWritten: saved.profileWritten, entitlement });
+  }));
+  app.post('/account/pending', route(async (req, res) => {
+    requireValue(!req.reviewGrant, 'Reviewer accounts do not use checkout.', 403);
+    const time = now();
+    const pendingUntil = new Date(time + 7 * DAY_MS).toISOString();
+    await db.doc(`users/${req.uid}`).set({
+      uid: req.uid,
+      pendingUntil,
+      updatedAt: new Date(time).toISOString(),
+    }, { merge: true });
+    res.json({ ok: true, pendingUntil });
+  }));
+  app.post('/account/discard', route(async (req, res) => {
+    requireValue(!req.reviewGrant, 'Reviewer accounts cannot be discarded.', 403);
+    const time = now();
+    const userRef = db.doc(`users/${req.uid}`);
+    const [userSnap, purchaseSnap, enrollmentSnap] = await Promise.all([
+      userRef.get(),
+      db.collection(`users/${req.uid}/purchases`).limit(1).get(),
+      db.collection(`users/${req.uid}/enrollments`).limit(1).get(),
+    ]);
+    const userData = userSnap.exists ? userSnap.data() : null;
+    requireValue(parsePendingUntil(userData?.pendingUntil) <= time, 'Cannot discard account while a purchase is pending.', 409);
+    requireValue(purchaseSnap.empty, 'Cannot discard account with purchase records.', 409);
+    requireValue(enrollmentSnap.empty, 'Cannot discard account with enrollment records.', 409);
+    await db.recursiveDelete(userRef);
+    await db.doc(`sandbox_testers/${req.uid}`).delete().catch(() => {});
+    if (typeof auth?.deleteUser === 'function') {
+      try {
+        await auth.deleteUser(req.uid);
+      } catch (error) {
+        if (error.code !== 'auth/user-not-found') throw error;
+      }
+    }
+    res.json({ ok: true, discarded: true });
   }));
   app.get('/account/profile', route(async (req, res) => {
     const snap = await db.doc(`users/${req.uid}`).get();
@@ -504,17 +568,31 @@ export function createStudentApi({
       Promise.all(LEGAL_DOC_TYPES.map(type => getHotDoc(`legal_docs/${type}`))),
       Promise.all(LEGAL_DOC_TYPES.map(type => db.doc(`users/${req.uid}/consents/${type}`).get())),
     ]);
+    const latestVersions = legalSnaps.map(snap => (snap.exists ? snap.data()?.latestVersion || 0 : 0));
+    const versionSnaps = await Promise.all(
+      LEGAL_DOC_TYPES.map((type, index) => (
+        latestVersions[index] > 0
+          ? getHotDoc(`legal_docs/${type}/versions/${latestVersions[index]}`)
+          : Promise.resolve(null)
+      )),
+    );
     const items = LEGAL_DOC_TYPES.map((type, index) => {
       const docData = legalSnaps[index].exists ? legalSnaps[index].data() : {};
+      const versionData = versionSnaps[index]?.exists ? versionSnaps[index].data() : {};
       const consentData = consentSnaps[index].exists ? consentSnaps[index].data() : null;
-      const latestVersion = docData.latestVersion || 0;
+      const latestVersion = latestVersions[index];
       const acceptedVersion = consentData?.version || 0;
+      const material = versionData.material === true;
       return {
         type,
         latestVersion,
         acceptedVersion,
         acceptedAt: consentData?.acceptedAt || null,
-        needsAcceptance: latestVersion > 0 && acceptedVersion < latestVersion,
+        material,
+        title: versionData.title || docData.draftTitle || type,
+        changeSummary: versionData.changeSummary || '',
+        effectiveAt: versionData.effectiveAt || versionData.publishedAt || null,
+        needsAcceptance: latestVersion > 0 && acceptedVersion < latestVersion && material,
       };
     });
     res.json({ items });
@@ -525,19 +603,39 @@ export function createStudentApi({
     requireValue(LEGAL_DOC_TYPES.includes(type), 'Unknown legal document type.');
     const version = req.body.version;
     requireValue(Number.isInteger(version) && version >= 1, 'Specify a valid legal document version.');
+    const appVersion = typeof req.body.appVersion === 'string' ? req.body.appVersion.trim() : '';
+    requireValue(appVersion.length <= 32, 'Invalid app version.');
     const versionRef = db.doc(`legal_docs/${type}/versions/${version}`);
     const consentRef = db.doc(`users/${req.uid}/consents/${type}`);
     const acceptedAt = new Date(now()).toISOString();
+    const record = {
+      type,
+      version,
+      acceptedAt,
+      ...(appVersion ? { appVersion } : {}),
+    };
     await db.runTransaction(async tx => {
       const versionSnap = await tx.get(versionRef);
       requireValue(versionSnap.exists, 'Legal document version not found.', 404);
-      tx.set(consentRef, {
-        type,
-        version,
-        acceptedAt,
-      });
+      tx.set(consentRef, record);
     });
-    res.json({ ok: true, type, version, acceptedAt });
+    res.json({ ok: true, ...record });
+  }));
+
+  app.post('/account/consent', route(async (req, res) => {
+    const version = req.body.version === undefined ? 1 : req.body.version;
+    requireValue(Number.isInteger(version) && version >= 1, 'Specify a valid consent version.');
+    const appVersion = typeof req.body.appVersion === 'string' ? req.body.appVersion.trim() : '';
+    requireValue(appVersion.length <= 32, 'Invalid app version.');
+    const acceptedAt = new Date(now()).toISOString();
+    const record = {
+      type: 'account',
+      version,
+      acceptedAt,
+      ...(appVersion ? { appVersion } : {}),
+    };
+    await db.doc(`users/${req.uid}/consents/account`).set(record);
+    res.json({ ok: true, ...record });
   }));
 
   app.use((req, res) => res.status(404).json({ error: 'This operation is unavailable.' }));

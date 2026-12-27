@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import request from 'supertest';
 import { initializeApp, deleteApp } from 'firebase-admin/app';
 import { getFirestore } from 'firebase-admin/firestore';
-import { processDueAccountDeletions } from '../account-deletion.mjs';
+import { cleanupAbandonedAccounts, processDueAccountDeletions } from '../account-deletion.mjs';
 import { testerGrantRef } from '../tester-grants.mjs';
 import { createApi } from '../api.mjs';
 import { createStudentApi } from '../student-api.mjs';
@@ -475,7 +475,9 @@ describe('Student learning service', { skip: !process.env.FIRESTORE_EMULATOR_HOS
     await db.doc('app_content/faq').set({ status: 'draft', title: 'Draft FAQ', body: 'Hidden', revision: 1 });
     await db.doc('announcements/a1').set({ status: 'published', title: 'Notice', body: 'Update', publishedAt: '2026-12-01T00:00:00.000Z' });
     await db.doc('legal_docs/terms').set({ type: 'terms', latestVersion: 2, draftTitle: 'Terms', publishedAt: '2026-12-02T00:00:00.000Z' });
-    await db.doc('legal_docs/terms/versions/2').set({ type: 'terms', version: 2, title: 'Terms', body: 'Placeholder', publishedAt: '2026-12-02T00:00:00.000Z' });
+    await db.doc('legal_docs/terms/versions/2').set({ type: 'terms', version: 2, title: 'Terms', body: 'Placeholder', material: true, changeSummary: 'Updated terms', publishedAt: '2026-12-02T00:00:00.000Z' });
+    await db.doc('legal_docs/privacy').set({ type: 'privacy', latestVersion: 1, draftTitle: 'Privacy', publishedAt: '2026-12-02T00:00:00.000Z' });
+    await db.doc('legal_docs/privacy/versions/1').set({ type: 'privacy', version: 1, title: 'Privacy', body: 'Placeholder', material: false, changeSummary: 'Typo fix', publishedAt: '2026-12-02T00:00:00.000Z' });
 
     const bundleRes = await as('get', '/content/bundle').expect(200);
     assert.ok(bundleRes.headers.etag);
@@ -488,20 +490,86 @@ describe('Student learning service', { skip: !process.env.FIRESTORE_EMULATOR_HOS
 
     const statusBefore = await as('get', '/legal/status').expect(200);
     const termsBefore = statusBefore.body.items.find(i => i.type === 'terms');
+    const privacyBefore = statusBefore.body.items.find(i => i.type === 'privacy');
     assert.equal(termsBefore.latestVersion, 2);
     assert.equal(termsBefore.acceptedVersion, 0);
+    assert.equal(termsBefore.material, true);
+    assert.equal(termsBefore.changeSummary, 'Updated terms');
     assert.equal(termsBefore.needsAcceptance, true);
+    assert.equal(privacyBefore.material, false);
+    assert.equal(privacyBefore.needsAcceptance, false);
 
     await as('post', '/legal/accept').send({ type: 'terms', version: 99 }).expect(404);
-    await as('post', '/legal/accept').send({ type: 'terms', version: 2 }).expect(200);
+    await as('post', '/legal/accept').send({ type: 'terms', version: 2, appVersion: '1.2.3' }).expect(200);
 
     const consentDoc = (await db.doc('users/alice/consents/terms').get()).data();
     assert.equal(consentDoc.version, 2);
+    assert.equal(consentDoc.appVersion, '1.2.3');
     assert.ok(consentDoc.acceptedAt);
+
+    await as('post', '/account/consent').send({ version: 1, appVersion: '1.2.3' }).expect(200);
+    const accountConsent = (await db.doc('users/alice/consents/account').get()).data();
+    assert.equal(accountConsent.version, 1);
+    assert.equal(accountConsent.appVersion, '1.2.3');
+    assert.ok(accountConsent.acceptedAt);
 
     const statusAfter = await as('get', '/legal/status').expect(200);
     const termsAfter = statusAfter.body.items.find(i => i.type === 'terms');
     assert.equal(termsAfter.needsAcceptance, false);
     assert.equal(termsAfter.acceptedVersion, 2);
+  });
+
+  test('session entitlement returns none/active/pending/lapsed, discard deletes unpaid accounts and refuses paid/pending, cleanup skips pending', async () => {
+    const deletedAuthUids = [];
+    const auth = {
+      verifyIdToken: async uid => ({ uid, email: `${uid}@example.com`, email_verified: true, firebase: { sign_in_provider: 'google.com' } }),
+      deleteUser: async uid => { deletedAuthUids.push(uid); },
+    };
+    const subApp = createStudentApi({ db, auth, chapterCourseId: 'course', now: () => clock });
+    const call = (method, path, uid) => request(subApp)[method](path).set('Authorization', `Bearer ${uid}`);
+
+    const freshSession = await call('post', '/account/session', 'cancel-user').expect(200);
+    assert.equal(freshSession.body.entitlement, 'none');
+    await db.doc('users/cancel-user/consents/account').set({ type: 'account', version: 1, acceptedAt: new Date(clock).toISOString() });
+
+    await call('post', '/account/discard', 'cancel-user').expect(200);
+    assert.equal((await db.doc('users/cancel-user').get()).exists, false);
+    assert.equal((await db.doc('users/cancel-user/consents/account').get()).exists, false);
+    assert.ok(deletedAuthUids.includes('cancel-user'));
+
+    await call('post', '/account/session', 'pending-user').expect(200);
+    const pendingRes = await call('post', '/account/pending', 'pending-user').expect(200);
+    assert.ok(Date.parse(pendingRes.body.pendingUntil) > clock);
+    const pendingSession = await call('post', '/account/session', 'pending-user').expect(200);
+    assert.equal(pendingSession.body.entitlement, 'pending');
+    await call('post', '/account/discard', 'pending-user').expect(409);
+
+    await call('post', '/account/session', 'buyer-user').expect(200);
+    await db.doc('users/buyer-user/purchases/p1').set({ status: 'completed', purchasedAt: new Date(clock).toISOString() });
+    await call('post', '/account/discard', 'buyer-user').expect(409);
+
+    await db.doc('users/buyer-user/enrollments/course').set({ status: 'active', expiresAt: new Date(clock + 86400000).toISOString() });
+    const activeSession = await call('post', '/account/session', 'buyer-user').expect(200);
+    assert.equal(activeSession.body.entitlement, 'active');
+
+    await db.doc('users/buyer-user/enrollments/course').set({ status: 'active', expiresAt: new Date(clock - 1000).toISOString() });
+    const lapsedSession = await call('post', '/account/session', 'buyer-user').expect(200);
+    assert.equal(lapsedSession.body.entitlement, 'lapsed');
+
+    const oldIso = new Date(clock - 49 * 60 * 60 * 1000).toISOString();
+    await db.doc('users/abandoned-old').set({ uid: 'abandoned-old', createdAt: oldIso });
+    await db.doc('users/pending-old').set({ uid: 'pending-old', createdAt: oldIso, pendingUntil: new Date(clock + 86400000).toISOString() });
+    await db.doc('users/buyer-old').set({ uid: 'buyer-old', createdAt: oldIso });
+    await db.doc('users/buyer-old/purchases/p1').set({ status: 'completed' });
+    await db.doc('users/reviewer-old').set({ uid: 'reviewer-old', createdAt: oldIso });
+    await db.doc('review_access/reviewer-old').set({ courseId: 'course', chapterId: 'ch1', expiresAtMs: clock + 86400000 });
+
+    const cleanupRes = await cleanupAbandonedAccounts({ db, auth, now: () => clock });
+    assert.ok(cleanupRes.deleted >= 1);
+    assert.equal((await db.doc('users/abandoned-old').get()).exists, false);
+    assert.equal((await db.doc('users/pending-old').get()).exists, true);
+    assert.equal((await db.doc('users/buyer-old').get()).exists, true);
+    assert.equal((await db.doc('users/reviewer-old').get()).exists, true);
+    assert.ok(deletedAuthUids.includes('abandoned-old'));
   });
 });

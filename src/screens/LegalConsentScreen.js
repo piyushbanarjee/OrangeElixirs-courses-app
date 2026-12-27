@@ -1,11 +1,21 @@
 import React, { useState } from 'react';
-import { StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import { Linking, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import { signOut } from 'firebase/auth';
 import { Ionicons } from '@expo/vector-icons';
 import { StudioButton, StudioScreen, studioStyles } from '../components/StudioScreen';
+import { auth } from '../config/firebase';
+import { lockSession } from '../security/session';
+import { clearUserPdfCache } from '../services/pdfCache';
+import { resetPurchases } from '../services/purchases';
 import { studentApi } from '../services/studentApi';
 import { colors } from '../theme/colors';
 
-export default function LegalConsentScreen({ items = [], onAccepted }) {
+const APP_VERSION = require('../../app.json')?.expo?.version || '1.0.0';
+const PUBLIC_LEGAL_BASE = process.env.EXPO_PUBLIC_PRIVACY_POLICY_URL
+  ? process.env.EXPO_PUBLIC_PRIVACY_POLICY_URL.replace(/\/privacy\/?$/, '')
+  : 'https://orangeelixirs.com';
+
+export default function LegalConsentScreen({ items = [], onAccepted, onDecline }) {
   const [checked, setChecked] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -16,11 +26,33 @@ export default function LegalConsentScreen({ items = [], onAccepted }) {
     setError('');
     try {
       for (const item of items) {
-        await studentApi('/legal/accept', { type: item.type, version: item.latestVersion });
+        await studentApi('/legal/accept', {
+          type: item.type,
+          version: item.latestVersion,
+          appVersion: APP_VERSION,
+        });
       }
       onAccepted?.();
     } catch (e) {
       setError(e?.message || 'Could not record consent. Please try again.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleDecline = async () => {
+    if (busy) return;
+    setBusy(true);
+    setError('');
+    try {
+      const uid = auth.currentUser?.uid;
+      if (uid) await clearUserPdfCache(uid).catch(() => {});
+      await resetPurchases().catch(() => {});
+      await signOut(auth);
+      lockSession();
+      onDecline?.();
+    } catch (e) {
+      setError(e?.message || 'Could not sign out. Please try again.');
     } finally {
       setBusy(false);
     }
@@ -37,9 +69,21 @@ export default function LegalConsentScreen({ items = [], onAccepted }) {
       </Text>
       <View style={studioStyles.card}>
         {items.map(item => (
-          <View key={item.type} style={styles.docRow}>
-            <Ionicons name="document-text-outline" size={18} color={colors.textSecondary}/>
-            <Text style={styles.docText}>{item.type.toUpperCase()} · v{item.latestVersion}</Text>
+          <View key={item.type} style={styles.docBlock}>
+            <View style={styles.docRow}>
+              <Ionicons name="document-text-outline" size={18} color={colors.textSecondary}/>
+              <View style={styles.docInfo}>
+                <Text style={styles.docText}>{item.title || item.type.toUpperCase()} · v{item.latestVersion}</Text>
+                {!!item.changeSummary && <Text style={styles.summaryText}>{item.changeSummary}</Text>}
+              </View>
+              <TouchableOpacity
+                accessibilityRole="link"
+                style={styles.openLink}
+                onPress={() => Linking.openURL(`${PUBLIC_LEGAL_BASE}/${item.type}`).catch(() => {})}
+              >
+                <Text style={styles.openLinkText}>Open</Text>
+              </TouchableOpacity>
+            </View>
           </View>
         ))}
       </View>
@@ -62,14 +106,25 @@ export default function LegalConsentScreen({ items = [], onAccepted }) {
         disabled={!checked || busy}
         onPress={acceptAll}
       />
+      <StudioButton
+        title="Decline and sign out"
+        secondary
+        disabled={busy}
+        onPress={handleDecline}
+      />
     </StudioScreen>
   );
 }
 
 const styles = StyleSheet.create({
   headerRow: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+  docBlock: { borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: colors.borderSubtle, paddingVertical: 6 },
   docRow: { flexDirection: 'row', alignItems: 'center', gap: 10, minHeight: 44 },
+  docInfo: { flex: 1, gap: 2 },
   docText: { fontSize: 15, fontWeight: '600', color: colors.textPrimary },
+  summaryText: { fontSize: 12, color: colors.textSecondary },
+  openLink: { minHeight: 44, minWidth: 44, justifyContent: 'center', alignItems: 'flex-end', paddingHorizontal: 4 },
+  openLinkText: { fontSize: 14, fontWeight: '600', color: colors.brandPrimary, textDecorationLine: 'underline' },
   checkboxRow: { flexDirection: 'row', alignItems: 'center', gap: 12, minHeight: 44, paddingVertical: 8 },
   checkboxText: { flex: 1, fontSize: 14, lineHeight: 20, color: colors.textPrimary },
 });

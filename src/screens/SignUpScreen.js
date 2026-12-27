@@ -21,10 +21,14 @@ import { auth } from '../config/firebase';
 import { StudioScreen, studioStyles, studio } from '../components/StudioScreen';
 import { colors } from '../theme/colors';
 import { configureGoogleSignIn } from '../config/google';
-import { identifyPurchases } from '../services/purchases';
-import { authorizePinChange, lockSession } from '../security/session';
+import { identifyPurchases, fetchOfferings, fetchPass, purchasePackage, purchasePass, resetPurchases, syncPurchasesWithServer } from '../services/purchases';
+import { clearUserPdfCache } from '../services/pdfCache';
+import { clearBiometricPref } from '../security/biometrics';
+import { pinStore } from '../security/pin';
+import { authorizePinChange, lockSession, unlockSession } from '../security/session';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 
-export default function SignUpScreen({ navigation }) {
+export default function SignUpScreen({ navigation, route }) {
   const [loading, setLoading] = useState(false);
   const { width } = useWindowDimensions();
 
@@ -70,9 +74,16 @@ export default function SignUpScreen({ navigation }) {
       const userCredential = await signInWithCredential(auth, credential);
       const user = userCredential.user;
       identifyPurchases(user.uid).catch(() => {});
+      let sessionResult;
       try {
-        const result = await studentApi('/account/session', {});
-        if (result.deletionCancelled) Alert.alert('Deletion canceled', 'Your account is active again.');
+        sessionResult = await studentApi('/account/session', {});
+        if (sessionResult.deletionCancelled) Alert.alert('Deletion canceled', 'Your account is active again.');
+        if (route?.params?.consentAccepted) {
+          await studentApi('/account/consent', {
+            version: 1,
+            appVersion: route.params.appVersion || require('../../app.json')?.expo?.version || '1.0.0',
+          });
+        }
       } catch (error) {
         await signOut(auth);
         throw error;
@@ -84,9 +95,76 @@ export default function SignUpScreen({ navigation }) {
           .catch(() => {});
       }
 
+      const entitlement = sessionResult?.entitlement || 'none';
+      const discardAndExit = async (message) => {
+        await studentApi('/account/discard', {}).catch(() => {});
+        await clearUserPdfCache(user.uid).catch(() => {});
+        await pinStore.clearPin(user.uid).catch(() => {});
+        await clearBiometricPref(user.uid);
+        await resetPurchases().catch(() => {});
+        await signOut(auth).catch(() => {});
+        lockSession();
+        if (message) Alert.alert('Subscription not started', message);
+        navigation.reset({ index: 0, routes: [{ name: 'Main' }] });
+      };
+
+      if (entitlement === 'none') {
+        try {
+          const { primaryPackage } = await fetchOfferings();
+          const pass = primaryPackage ? null : await fetchPass();
+          if (!primaryPackage && !pass) {
+            await discardAndExit('Checkout is currently unavailable. Please try again later.');
+            return;
+          }
+          const storeResult = primaryPackage
+            ? await purchasePackage(primaryPackage)
+            : await purchasePass(pass);
+          if (storeResult?.cancelled) {
+            await discardAndExit('Purchase cancelled. No account was created.');
+            return;
+          }
+          if (storeResult?.pending) {
+            await studentApi('/account/pending', {}).catch(() => {});
+            unlockSession(user.uid);
+            Alert.alert('Payment pending', 'Your payment is pending store confirmation. Access will unlock automatically once confirmed.');
+            navigation.reset({ index: 0, routes: [{ name: 'Main', params: { entitlement: 'pending' } }] });
+            return;
+          }
+          const synced = await syncPurchasesWithServer('orange-elixirs-course').catch(() => null);
+          if (!synced?.active) {
+            await studentApi('/account/pending', {}).catch(() => {});
+            unlockSession(user.uid);
+            Alert.alert('Verifying purchase', 'Your payment is being verified. Access will unlock once confirmed.');
+            navigation.reset({ index: 0, routes: [{ name: 'Main', params: { entitlement: 'pending' } }] });
+            return;
+          }
+        } catch (purchaseError) {
+          if (purchaseError?.userCancelled || purchaseError?.purchaseKind === 'cancelled') {
+            await discardAndExit('Purchase cancelled. No account was created.');
+            return;
+          }
+          await discardAndExit(purchaseError?.message || 'Could not complete checkout. Please try again.');
+          return;
+        }
+      } else if (entitlement === 'pending') {
+        unlockSession(user.uid);
+        navigation.reset({ index: 0, routes: [{ name: 'Main', params: { entitlement: 'pending' } }] });
+        return;
+      } else if (entitlement === 'lapsed') {
+        await pinStore.clearPin(user.uid).catch(() => {});
+        await clearBiometricPref(user.uid);
+        unlockSession(user.uid);
+        navigation.reset({ index: 0, routes: [{ name: 'Main', params: { entitlement: 'lapsed' } }] });
+        return;
+      }
+
       authorizePinChange(user.uid);
+      const skipped = await AsyncStorage.getItem(`pin_offer_skipped:${user.uid}`).catch(() => null);
       if (!auth.currentUser?.displayName) {
         navigation.replace('ChooseName');
+      } else if (skipped === '1') {
+        unlockSession(user.uid);
+        navigation.reset({ index: 0, routes: [{ name: 'Main' }] });
       } else {
         navigation.replace('PinSetup');
       }

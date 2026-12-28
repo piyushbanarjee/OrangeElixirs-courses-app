@@ -52,9 +52,8 @@ export default function SignUpScreen({ navigation, route }) {
     try {
       lockSession();
       let credential;
-      let appleDisplayName = null;
       if (apple) {
-        ({ credential, displayName: appleDisplayName } = await appleCredential());
+        ({ credential } = await appleCredential());
       } else {
       configureGoogleSignIn();
       if (Platform.OS === 'android') await GoogleSignin.hasPlayServices({ showPlayServicesUpdateDialog: true });
@@ -112,12 +111,6 @@ export default function SignUpScreen({ navigation, route }) {
         }
         await signOut(auth);
         throw error;
-      }
-
-      if (apple && appleDisplayName && !user.displayName) {
-        await studentApi('/account/profile', { displayName: appleDisplayName })
-          .then(() => Promise.all([user.reload(), user.getIdToken(true)]))
-          .catch(() => {});
       }
 
       const entitlement = sessionResult?.entitlement || 'none';
@@ -187,9 +180,7 @@ export default function SignUpScreen({ navigation, route }) {
 
       authorizePinChange(user.uid);
       const skipped = await AsyncStorage.getItem(`pin_offer_skipped:${user.uid}`).catch(() => null);
-      if (!auth.currentUser?.displayName) {
-        navigation.replace('ChooseName');
-      } else if (skipped === '1') {
+      if (skipped === '1') {
         unlockSession(user.uid);
         navigation.reset({ index: 0, routes: [{ name: 'Main' }] });
       } else {
@@ -225,7 +216,7 @@ export default function SignUpScreen({ navigation, route }) {
       <Text accessibilityRole="header" style={[studioStyles.heading, styles.title, width < 360 && styles.compactTitle]}>
         A place to learn about markets
       </Text>
-      <Text style={[studioStyles.body, styles.copy]}>Explore the course and join the conversation.</Text>
+      <Text style={[studioStyles.body, styles.copy]}>Explore the course and continue learning.</Text>
     </View>
     <View style={styles.signIn}>
       <Pressable accessibilityRole="button" accessibilityState={{ disabled: loading }}

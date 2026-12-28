@@ -2,9 +2,10 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { courseInput, assertRole } from '../domain.mjs';
 const draft = () => ({ title: 'Markets', description: 'Understand investing', category: 'FOUNDATION', pricePaise: 200000, accessDays: 22, status: 'draft', playProductId: '', modules: [] });
-test('non-owner admins cannot publish or manage access; legacy flags do not grant authority', () => {
-  assert.doesNotThrow(() => assertRole({ role: 'owner' }, true)); assert.doesNotThrow(() => assertRole({ role: 'admin' }));
-  for (const profile of [{ role: 'admin' }, { isAdmin: true }, { role: 'owner', active: false }, { role: 'user' }]) assert.throws(() => assertRole(profile, true));
+test('viewers cannot publish or manage access; legacy admin/flags do not grant authority', () => {
+  assert.doesNotThrow(() => assertRole({ role: 'owner' }, true)); assert.doesNotThrow(() => assertRole({ role: 'viewer' }));
+  for (const profile of [{ role: 'viewer' }, { role: 'admin' }, { isAdmin: true }, { role: 'owner', active: false }, { role: 'user' }]) assert.throws(() => assertRole(profile, true));
+  assert.throws(() => assertRole({ role: 'admin' }));
 });
 test('course validates prices, duration, module identity and safe media addresses', () => {
   assert.equal(courseInput(draft()).currency, 'INR');

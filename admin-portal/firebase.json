@@ -79,6 +79,20 @@
       ],
       "rewrites": [
         {
+          "source": "/public-support/**",
+          "function": {
+            "functionId": "publicSupportApi",
+            "region": "asia-south1"
+          }
+        },
+        {
+          "source": "/public/course",
+          "function": {
+            "functionId": "publicContent",
+            "region": "asia-south1"
+          }
+        },
+        {
           "source": "/bundle.json",
           "function": {
             "functionId": "publicContent",

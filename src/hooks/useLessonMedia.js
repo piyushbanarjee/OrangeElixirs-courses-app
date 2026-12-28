@@ -1,13 +1,17 @@
 import { useEffect, useState } from 'react';
 import { auth } from '../config/firebase';
+import { fetchPublicCourse } from './useCourse';
 import { studentApi } from '../services/studentApi';
+import { resolveCacheUid } from '../domain/pdfCacheLogic.mjs';
 import { cacheChapterPdf, getCachedChapterPdf, removeCachedChapterPdf } from '../services/pdfCache';
 
-export function useLessonMedia(courseId, moduleId, kind = 'video', enabled = true) {
+export function useLessonMedia(courseId, moduleId, kind = 'video', enabled = true, guestHints = null) {
   const [media, setMedia] = useState(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [version, setVersion] = useState(0);
+  const hintFreePdfUrl = guestHints?.freePdfUrl || null;
+  const hintMediaVersion = guestHints?.mediaVersion || null;
 
   useEffect(() => {
     let active = true;
@@ -19,18 +23,89 @@ export function useLessonMedia(courseId, moduleId, kind = 'video', enabled = tru
       return undefined;
     }
 
-    const uid = auth.currentUser?.uid || '';
+    const signedInUid = auth.currentUser?.uid || '';
+    const cacheUid = resolveCacheUid(signedInUid);
+
+    const loadGuestFreePdf = async () => {
+      let freePdfUrl = hintFreePdfUrl;
+      let mediaVersion = hintMediaVersion;
+      if (!freePdfUrl) {
+        const publicCourse = await fetchPublicCourse(courseId);
+        if (!active) return;
+        const chapter = publicCourse?.modules?.find(m => m.id === moduleId);
+        if (!chapter?.isFree || !chapter?.freePdfUrl) {
+          setMedia(null);
+          setError('Subscribe to unlock this chapter.');
+          return;
+        }
+        freePdfUrl = chapter.freePdfUrl;
+        mediaVersion = chapter.mediaVersion || mediaVersion;
+      }
+
+      const cached = await getCachedChapterPdf(cacheUid, courseId, moduleId, mediaVersion);
+      if (!active) return;
+      if (cached) {
+        setMedia({
+          pdfUrl: cached.fileUri,
+          mediaVersion: cached.mediaVersion,
+          isFree: true,
+          accessExpiresAt: null,
+          isOfflineCopy: true,
+          offlineFallback: false,
+          cachedAt: cached.savedAt,
+          moduleId,
+          courseId,
+          kind,
+        });
+        setError('');
+        return;
+      }
+
+      const stored = await cacheChapterPdf({
+        uid: cacheUid,
+        courseId,
+        moduleId,
+        signedUrl: freePdfUrl,
+        mediaVersion: mediaVersion || 'v1',
+        isFree: true,
+        accessExpiresAt: null,
+      });
+      if (!active) return;
+      setMedia({
+        pdfUrl: stored?.fileUri || freePdfUrl,
+        mediaVersion: mediaVersion || 'v1',
+        isFree: true,
+        accessExpiresAt: null,
+        isOfflineCopy: Boolean(stored),
+        offlineFallback: false,
+        cachedAt: stored?.savedAt || null,
+        moduleId,
+        courseId,
+        kind,
+      });
+      setError('');
+    };
 
     const load = async (refresh = false) => {
       if (!refresh) setLoading(true);
       try {
+        if (!signedInUid) {
+          if (kind !== 'pdf') {
+            setMedia(null);
+            setError('Subscribe to unlock this lesson.');
+            return;
+          }
+          await loadGuestFreePdf();
+          return;
+        }
+
         const result = await studentApi(
           `/courses/${encodeURIComponent(courseId)}/modules/${encodeURIComponent(moduleId)}/media?kind=${kind}`,
         );
         if (!active) return;
 
-        if (kind === 'pdf' && result?.pdfUrl && uid) {
-          const cached = await getCachedChapterPdf(uid, courseId, moduleId, result.mediaVersion);
+        if (kind === 'pdf' && result?.pdfUrl) {
+          const cached = await getCachedChapterPdf(cacheUid, courseId, moduleId, result.mediaVersion);
           if (!active) return;
           if (cached) {
             setMedia({
@@ -45,7 +120,7 @@ export function useLessonMedia(courseId, moduleId, kind = 'video', enabled = tru
             });
           } else {
             const stored = await cacheChapterPdf({
-              uid,
+              uid: cacheUid,
               courseId,
               moduleId,
               signedUrl: result.pdfUrl,
@@ -76,11 +151,11 @@ export function useLessonMedia(courseId, moduleId, kind = 'video', enabled = tru
         }
       } catch (e) {
         if (!active) return;
-        if (kind === 'pdf' && uid) {
-          if (e?.status === 401 || e?.status === 403 || e?.status === 404) {
-            await removeCachedChapterPdf(uid, courseId, moduleId);
+        if (kind === 'pdf') {
+          if (signedInUid && (e?.status === 401 || e?.status === 403 || e?.status === 404)) {
+            await removeCachedChapterPdf(cacheUid, courseId, moduleId);
           } else if (!e?.status) {
-            const cached = await getCachedChapterPdf(uid, courseId, moduleId);
+            const cached = await getCachedChapterPdf(cacheUid, courseId, moduleId);
             if (!active) return;
             if (cached) {
               setMedia({
@@ -113,7 +188,7 @@ export function useLessonMedia(courseId, moduleId, kind = 'video', enabled = tru
       active = false;
       clearTimeout(timer);
     };
-  }, [courseId, moduleId, kind, enabled, version]);
+  }, [courseId, moduleId, kind, enabled, version, hintFreePdfUrl, hintMediaVersion]);
 
   return {
     media: media?.moduleId === moduleId && media?.courseId === courseId && media?.kind === kind ? media : null,

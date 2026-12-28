@@ -20,16 +20,36 @@ const seed = {
       createdAt: stamp,
     },
   ],
-  users: [{ id: 'student-1', displayName: 'Aarav Sharma', email: 'aarav@example.com', updatedAt: stamp }, { id: 'student-2', displayName: 'Meera Patel', email: 'meera@example.com', updatedAt: stamp }],
-  staff: [{ id: 'sample-owner', displayName: 'Workspace owner', email: 'owner@example.com', role: 'owner', active: true }, { id: 'sample-mod', displayName: 'Workspace admin', email: 'admin@example.com', role: 'admin', active: true }],
+  users: [{ id: 'student-1', email: 'aarav@example.com', updatedAt: stamp }, { id: 'student-2', email: 'meera@example.com', updatedAt: stamp }],
+  staff: [{ id: 'sample-owner', email: 'owner@example.com', role: 'owner', active: true }, { id: 'sample-viewer', email: 'viewer@example.com', role: 'viewer', active: true }],
   tester_grants: [{ id: 'grant-1', email: 'reviewer@example.com', expiresAtMs: Date.now() + 30 * 86400000, grantedByEmail: 'owner@example.com', createdAt: stamp }],
   store_transactions: [{ id: 'tx-sample-1', source: 'PLAY_STORE', type: 'NON_RENEWING_PURCHASE', status: 'completed', pricePaise: 199900, currency: 'INR', updatedAt: stamp }],
   admin_audit: [{ id: 'audit-1', action: 'tester.invite', actorEmail: 'owner@example.com', target: 'grant-1', createdAt: stamp }],
+  support_settings: { retentionDays: 90 },
+  support_tickets: [
+    {
+      id: 'ticket-1',
+      ticketNumber: 'SUP-1A2B3C',
+      category: 'access',
+      subject: 'Unable to open chapter 3',
+      status: 'open',
+      isGuest: false,
+      uid: 'student-1',
+      contact: 'aarav@example.com',
+      createdAt: stamp,
+      lastMessageAt: stamp,
+      dueAt: new Date(Date.now() + 36 * 3600000).toISOString(),
+      messages: [{ id: 'm1', sender: 'user', body: 'My chapter fails to load offline.', createdAt: stamp }],
+      notes: [{ id: 'n1', actorEmail: 'owner@example.com', body: 'Checking signed URL logs.', createdAt: stamp }],
+    },
+  ],
   app_content: [
     { id: 'home', title: '', body: '', draftTitle: '', draftBody: '', status: 'draft', revision: 0 },
-    { id: 'faq', title: '', body: '', draftTitle: '', draftBody: '', status: 'draft', revision: 0 },
     { id: 'about', title: '', body: '', draftTitle: '', draftBody: '', status: 'draft', revision: 0 },
+    { id: 'educator', title: '', body: '', draftTitle: '', draftBody: '', status: 'draft', revision: 0 },
+    { id: 'faq', title: '', body: '', draftTitle: '', draftBody: '', status: 'draft', revision: 0 },
     { id: 'contact', title: '', body: '', draftTitle: '', draftBody: '', status: 'draft', revision: 0 },
+    { id: 'banner', title: '', body: '', draftTitle: '', draftBody: '', status: 'draft', revision: 0 },
     { id: 'config', title: '', body: '', draftTitle: '', draftBody: '', status: 'draft', revision: 0 },
   ],
   announcements: [],
@@ -61,7 +81,78 @@ export function createDemoApi() {
         recentConversions: structuredClone(data.store_transactions),
       };
     }
+    if (clean === '/revenue') {
+      return {
+        counts: { active: 1, expiringSoon: 0, lapsed: 0, billingIssues: 0, refunds: 0 },
+        estimatedMrrPaise: 199900,
+        mrrCurrency: 'INR',
+        revenueCatUrl: 'https://app.revenuecat.com/',
+      };
+    }
+    if (parts[0] === 'users' && parts[2] === 'billing' && method === 'GET') {
+      const user = data.users.find(u => u.id === parts[1]) || { id: parts[1] };
+      return {
+        user: structuredClone(user),
+        enrollments: [{ id: 'sample-1', status: 'active', expiresAt: new Date(Date.now() + 20 * 86400000).toISOString() }],
+        purchases: structuredClone(data.store_transactions),
+      };
+    }
+    if (parts[0] === 'users' && parts[2] === 'access' && method === 'POST') {
+      data.admin_audit.unshift({
+        id: crypto.randomUUID(),
+        action: `access.${parts[3]}`,
+        actorEmail: 'owner@example.com',
+        target: `${parts[1]}:sample-1`,
+        createdAt: new Date().toISOString(),
+      });
+      return { ok: true };
+    }
     if (clean.startsWith('/media')) throw new Error('File uploads require the connected Firebase Storage backend. Sample changes stay in this browser session.');
+    if (parts[0] === 'support') {
+      if (parts[1] === 'settings') {
+        if (method === 'PUT') {
+          data.support_settings.retentionDays = Number(body.retentionDays);
+          return { ok: true, ...data.support_settings };
+        }
+        return { ...data.support_settings };
+      }
+      if (parts[1] === 'tickets' && !parts[2] && method === 'GET') {
+        const qs = new URLSearchParams(path.split('?')[1] || '');
+        const status = qs.get('status');
+        const category = qs.get('category');
+        const q = (qs.get('q') || '').trim().toLowerCase();
+        let items = data.support_tickets.map(({ messages, notes, ...t }) => structuredClone(t));
+        if (status) items = items.filter(t => t.status === status);
+        if (category) items = items.filter(t => t.category === category);
+        if (q) items = items.filter(t => JSON.stringify(t).toLowerCase().includes(q));
+        return { items, settings: { ...data.support_settings } };
+      }
+      if (parts[1] === 'tickets' && parts[2]) {
+        const ticket = data.support_tickets.find(t => t.id === parts[2]);
+        if (!ticket) throw new Error('Support ticket not found.');
+        if (method === 'GET') {
+          const { messages, notes, ...rest } = ticket;
+          return { ticket: structuredClone(rest), messages: structuredClone(messages), notes: structuredClone(notes) };
+        }
+        if (parts[3] === 'reply' && method === 'POST') {
+          const msg = { id: crypto.randomUUID(), sender: 'staff', body: body.body, createdAt: new Date().toISOString() };
+          ticket.messages.push(msg);
+          ticket.status = body.status || 'awaiting_user';
+          ticket.lastMessageAt = msg.createdAt;
+          return { ok: true, message: msg };
+        }
+        if (parts[3] === 'status' && method === 'PUT') {
+          ticket.status = body.status;
+          ticket.resolvedAt = body.status === 'resolved' ? new Date().toISOString() : null;
+          return { ok: true };
+        }
+        if (parts[3] === 'notes' && method === 'POST') {
+          const note = { id: crypto.randomUUID(), actorEmail: 'owner@example.com', body: body.body, createdAt: new Date().toISOString() };
+          ticket.notes.push(note);
+          return { ok: true, note };
+        }
+      }
+    }
     if (method === 'GET') {
       const qs = new URLSearchParams(path.split('?')[1] || '');
       const q = (qs.get('q') || '').trim().toLowerCase();
@@ -107,7 +198,7 @@ export function createDemoApi() {
         return { ok: true };
       }
     }
-    if (parts[0] === 'staff') { if (method === 'POST') data.staff.push({ id: crypto.randomUUID(), email: body.email, role: 'admin', active: true }); else data.staff.find(s => s.id === parts[1]).active = false; }
+    if (parts[0] === 'staff') { if (method === 'POST') data.staff.push({ id: crypto.randomUUID(), email: body.email, role: 'viewer', active: true }); else data.staff.find(s => s.id === parts[1]).active = false; }
     if (parts[0] === 'app-content' && method === 'PUT') {
       const idx = data.app_content.findIndex(i => i.id === parts[1]);
       if (idx !== -1) {

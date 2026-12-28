@@ -6,6 +6,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import * as ScreenCapture from 'expo-screen-capture';
 import Pdf from 'react-native-pdf';
 import { auth } from '../config/firebase';
+import { resolveCacheUid } from '../domain/pdfCacheLogic.mjs';
 import { useLessonMedia } from '../hooks/useLessonMedia';
 import { removeCachedChapterPdf } from '../services/pdfCache';
 import { studentApi } from '../services/studentApi';
@@ -14,7 +15,7 @@ import { colors } from '../theme/colors';
 import { studio } from '../components/StudioScreen';
 
 export default function PdfViewerScreen({ route, navigation }) {
-  const { courseId, moduleId, completed } = route.params || {};
+  const { courseId, moduleId, completed, isFree, freePdfUrl, mediaVersion } = route.params || {};
   const focused = useIsFocused();
   const captureKey = useId();
   const activation = useRef(0);
@@ -27,11 +28,13 @@ export default function PdfViewerScreen({ route, navigation }) {
   const [position, setPosition] = useState(null);
   const [initialPage, setInitialPage] = useState(null);
   const [appState, setAppState] = useState(() => AppState.currentState || 'active');
-  const { media, error, retry } = useLessonMedia(courseId, moduleId, 'pdf', focused);
+  const guestHints = useMemo(() => ({ isFree, freePdfUrl, mediaVersion }), [isFree, freePdfUrl, mediaVersion]);
+  const { media, error, retry } = useLessonMedia(courseId, moduleId, 'pdf', focused, guestHints);
   const source = useMemo(() => ({ uri: media?.pdfUrl, cache: false }), [media?.pdfUrl]);
   const uid = auth.currentUser?.uid || '';
+  const storageUid = resolveCacheUid(uid);
   const watermarkText = auth.currentUser?.email || uid;
-  const pageKey = uid && moduleId ? `pdf_page:${uid}:${moduleId}` : null;
+  const pageKey = moduleId ? `pdf_page:${storageUid}:${moduleId}` : null;
 
   useEffect(() => {
     const sub = AppState.addEventListener('change', state => setAppState(state));
@@ -90,7 +93,7 @@ export default function PdfViewerScreen({ route, navigation }) {
   }, [ios, focused, captureKey]);
 
   useEffect(() => {
-    if (!focused || !courseId || !media?.pdfUrl) return undefined;
+    if (!focused || !courseId || !media?.pdfUrl || !uid || media?.isFree) return undefined;
     let active = true;
     let timer;
     let lastState = AppState.currentState || 'active';
@@ -160,6 +163,10 @@ export default function PdfViewerScreen({ route, navigation }) {
     return <SafeAreaView edges={['bottom', 'left', 'right']} style={styles.center}><ActivityIndicator color={colors.primary}/><Text style={styles.message}>Opening chapter…</Text></SafeAreaView>;
   }
   const markRead = async () => {
+    if (!uid) {
+      navigation.navigate('AgeGate');
+      return;
+    }
     setReadStatus('Saving…');
     try {
       await studentApi('/courses/' + encodeURIComponent(courseId) + '/progress', { moduleId });
@@ -183,17 +190,17 @@ export default function PdfViewerScreen({ route, navigation }) {
       <Pdf source={source} page={initialPage} style={styles.document} trustAllCerts={false} maxScale={5}
         onLoadComplete={total => {
           setPosition(old => old || { page: initialPage, total });
-          if (uid && moduleId && total > 0) {
-            AsyncStorage.setItem(`pdf_total:${uid}:${moduleId}`, String(total)).catch(() => {});
-            AsyncStorage.setItem(`pdf_last:${uid}:${courseId}`, JSON.stringify({ moduleId, page: initialPage, total, updatedAt: Date.now() })).catch(() => {});
+          if (moduleId && total > 0) {
+            AsyncStorage.setItem(`pdf_total:${storageUid}:${moduleId}`, String(total)).catch(() => {});
+            AsyncStorage.setItem(`pdf_last:${storageUid}:${courseId}`, JSON.stringify({ moduleId, page: initialPage, total, updatedAt: Date.now() })).catch(() => {});
           }
         }}
         onPageChanged={(page, total) => {
           setPosition({ page, total });
           if (pageKey && page > 0) {
             AsyncStorage.setItem(pageKey, String(page)).catch(() => {});
-            if (uid && moduleId) {
-              AsyncStorage.setItem(`pdf_last:${uid}:${courseId}`, JSON.stringify({ moduleId, page, total, updatedAt: Date.now() })).catch(() => {});
+            if (moduleId) {
+              AsyncStorage.setItem(`pdf_last:${storageUid}:${courseId}`, JSON.stringify({ moduleId, page, total, updatedAt: Date.now() })).catch(() => {});
             }
           }
         }}
@@ -217,9 +224,9 @@ export default function PdfViewerScreen({ route, navigation }) {
       )}
       <View style={styles.controls}>
         <Text style={styles.page}>{position ? `Page ${position.page} of ${position.total}` : 'Loading pages…'}</Text>
-        <TouchableOpacity accessibilityRole="button" accessibilityLabel={readStatus || 'Mark as read'} style={styles.readButton} onPress={markRead}
-          disabled={!position || readStatus === 'Saving…' || readStatus === 'Marked as read'}>
-          <Text style={styles.retry}>{readStatus || 'Mark as read'}</Text>
+        <TouchableOpacity accessibilityRole="button" accessibilityLabel={!uid ? 'Sign in to track progress' : (readStatus || 'Mark as read')} style={styles.readButton} onPress={markRead}
+          disabled={!position || (Boolean(uid) && (readStatus === 'Saving…' || readStatus === 'Marked as read'))}>
+          <Text style={styles.retry}>{!uid ? 'Subscribe' : (readStatus || 'Mark as read')}</Text>
         </TouchableOpacity>
       </View>
       <Text style={styles.notice}>Licensed for personal study only. Screenshots and redistribution are disabled where supported.</Text>

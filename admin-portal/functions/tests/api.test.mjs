@@ -37,7 +37,7 @@ describe('Admin API authorization and transactions', { skip: !process.env.FIREST
   after(async () => { await deleteApp(instance); });
   beforeEach(async () => {
     await fetch(`http://${process.env.FIRESTORE_EMULATOR_HOST}/emulator/v1/projects/demo-orangeelixers/databases/(default)/documents`, { method: 'DELETE' });
-    await db.doc('staff/owner').set({ role: 'owner', active: true }); await db.doc('staff/mod').set({ role: 'admin', active: true });
+    await db.doc('staff/owner').set({ role: 'owner', active: true }); await db.doc('staff/mod').set({ role: 'viewer', active: true });
     await db.doc('users/student').set({ email: 'student@example.com', displayName: 'Student', role: 'owner', isAdmin: true });
   });
   test('reject anonymous, expired and self-promoted accounts', async () => {

@@ -1,28 +1,25 @@
 import express from 'express';
 import { createHash, randomUUID } from 'node:crypto';
 import { applyTesterGrant, testerEmail, testerGrantRef } from './tester-grants.mjs';
-import { AppError, requireValue, id, validateDisplayName, userTagForUid, APP_CONTENT_KEYS, LEGAL_DOC_TYPES } from './domain.mjs';
+import { AppError, requireValue, id, APP_CONTENT_KEYS, LEGAL_DOC_TYPES } from './domain.mjs';
 import { createDeletionRequests } from './account-deletion.mjs';
 import { accessState, courseMetadata, hasChapterAccess, mediaVersionForChapter, normalizeChapters } from './course-access.mjs';
+import { evaluateSandboxAccess, mapRevenueCatStore } from './purchase-policy.mjs';
+import {
+  SUPPORT_MAX_DAILY_USER_TICKETS,
+  computeDueAtIso,
+  enforceWindowRateLimit,
+  generateTicketNumber,
+  isTicketUnreadForUser,
+  sanitizeMessage,
+  sanitizeTicketForUser,
+  validateReplyBody,
+  validateTicketInput,
+} from './support.mjs';
 
 const DAY_MS = 86400000;
-const NAME_COOLDOWN_MS = 24 * 60 * 60 * 1000;
-
-const safeName = n => {
-  try {
-    return validateDisplayName(n);
-  } catch {
-    return 'Active Student';
-  }
-};
-
-function mapRevenueCatStore(value) {
-  const raw = String(value || '').toUpperCase();
-  if (raw === 'APP_STORE' || raw === 'MAC_APP_STORE') return 'APP_STORE';
-  if (raw === 'PLAY_STORE') return 'PLAY_STORE';
-  if (raw === 'TEST_STORE') return 'TEST_STORE';
-  return raw || 'APP_STORE';
-}
+const PENDING_COOLDOWN_MS = 24 * 60 * 60 * 1000;
+const PENDING_MAX_WINDOW_MS = 7 * DAY_MS;
 
 export function createStudentApi({
   db,
@@ -182,43 +179,57 @@ export function createStudentApi({
       const snap = await tx.get(userRef);
       const existing = snap.exists ? snap.data() : null;
       const email = req.identity.email ? req.identity.email.toLowerCase() : null;
-      const tag = existing?.tag || userTagForUid(req.uid);
-      const displayName = existing?.displayName ? safeName(existing.displayName) : safeName(req.identity.name);
-      const photoURL = req.identity.picture ?? existing?.photoURL ?? null;
       const unchanged =
         snap.exists &&
         existing.uid === req.uid &&
         (existing.email ?? null) === email &&
-        existing.displayName === displayName &&
-        existing.tag === tag &&
-        (existing.photoURL ?? null) === photoURL &&
         Boolean(existing.createdAt);
       if (!unchanged) {
         tx.set(userRef, {
           uid: req.uid,
           ...(email ? { email } : {}),
-          displayName,
-          tag,
-          photoURL,
           ...(!snap.exists ? { role: 'user' } : {}),
           ...(!existing?.createdAt ? { createdAt: new Date(time).toISOString() } : {}),
           updatedAt: new Date(time).toISOString(),
         }, { merge: true });
       }
-      return { tag, displayName, profileWritten: !unchanged, userData: existing };
+      return { profileWritten: !unchanged, userData: existing };
     });
     const entitlement = await resolveAccountEntitlement(req.uid, time, saved.userData, req.reviewGrant, req.identity.email);
-    res.json({ ...result, tag: saved.tag, displayName: saved.displayName, profileWritten: saved.profileWritten, entitlement });
+    res.json({ ...result, profileWritten: saved.profileWritten, entitlement });
   }));
   app.post('/account/pending', route(async (req, res) => {
     requireValue(!req.reviewGrant, 'Reviewer accounts do not use checkout.', 403);
     const time = now();
-    const pendingUntil = new Date(time + 7 * DAY_MS).toISOString();
-    await db.doc(`users/${req.uid}`).set({
-      uid: req.uid,
-      pendingUntil,
-      updatedAt: new Date(time).toISOString(),
-    }, { merge: true });
+    const userRef = db.doc(`users/${req.uid}`);
+    const pendingUntil = await db.runTransaction(async tx => {
+      const snap = await tx.get(userRef);
+      const existing = snap.exists ? snap.data() : null;
+      const lastSetMs = parsePendingUntil(existing?.pendingLastSetAt);
+      if (lastSetMs > 0 && time - lastSetMs < PENDING_COOLDOWN_MS) {
+        throw new AppError(429, 'Purchase pending status can only be updated once every 24 hours.');
+      }
+      const existingPendingUntilMs = parsePendingUntil(existing?.pendingUntil);
+      const storedFirstSetMs = parsePendingUntil(existing?.pendingFirstSetAt);
+      const firstSetMs = storedFirstSetMs > 0
+        ? storedFirstSetMs
+        : (existingPendingUntilMs > time ? Math.min(time, existingPendingUntilMs - PENDING_MAX_WINDOW_MS) : time);
+      const maxPendingUntilMs = firstSetMs + PENDING_MAX_WINDOW_MS;
+      if (time >= maxPendingUntilMs) {
+        throw new AppError(429, 'Maximum pending purchase window of 7 days has been reached for this account.');
+      }
+      const nextPendingUntilMs = Math.min(time + PENDING_MAX_WINDOW_MS, maxPendingUntilMs);
+      const nextPendingUntilIso = new Date(nextPendingUntilMs).toISOString();
+      const nowIso = new Date(time).toISOString();
+      tx.set(userRef, {
+        uid: req.uid,
+        pendingUntil: nextPendingUntilIso,
+        pendingFirstSetAt: new Date(firstSetMs).toISOString(),
+        pendingLastSetAt: nowIso,
+        updatedAt: nowIso,
+      }, { merge: true });
+      return nextPendingUntilIso;
+    });
     res.json({ ok: true, pendingUntil });
   }));
   app.post('/account/discard', route(async (req, res) => {
@@ -245,54 +256,6 @@ export function createStudentApi({
     }
     res.json({ ok: true, discarded: true });
   }));
-  app.get('/account/profile', route(async (req, res) => {
-    const snap = await db.doc(`users/${req.uid}`).get();
-    const data = snap.exists ? snap.data() : null;
-    res.json({
-      uid: req.uid,
-      displayName: data?.displayName ? safeName(data.displayName) : safeName(req.identity.name),
-      tag: data?.tag || userTagForUid(req.uid),
-    });
-  }));
-  const updateProfileName = route(async (req, res) => {
-    requireValue(!req.reviewGrant, 'Reviewer accounts cannot change profile name.', 403);
-    const displayName = validateDisplayName(req.body.displayName);
-    const userRef = db.doc(`users/${req.uid}`);
-    const time = now();
-    const result = await db.runTransaction(async tx => {
-      const snap = await tx.get(userRef);
-      const existing = snap.exists ? snap.data() : null;
-      const last = existing?.nameChangedAt;
-      const lastMs = typeof last === 'number' ? last : (typeof last === 'string' ? Date.parse(last) : NaN);
-      if (Number.isFinite(lastMs) && time - lastMs < NAME_COOLDOWN_MS) {
-        const retryAt = new Date(lastMs + NAME_COOLDOWN_MS).toISOString().replace('T', ' ').slice(0, 16);
-        throw new AppError(429, `You can change your display name once per day. Try again after ${retryAt} UTC.`);
-      }
-      const isFirstSet = !existing?.displayName || existing.displayName === 'Active Student';
-      const email = req.identity.email ? req.identity.email.toLowerCase() : null;
-      const userTag = existing?.tag || userTagForUid(req.uid);
-      tx.set(userRef, {
-        uid: req.uid,
-        displayName,
-        tag: userTag,
-        ...(email ? { email } : {}),
-        photoURL: req.identity.picture ?? existing?.photoURL ?? null,
-        ...(!snap.exists ? { role: 'user' } : {}),
-        ...(!isFirstSet ? { nameChangedAt: new Date(time).toISOString() } : {}),
-        updatedAt: new Date(time).toISOString(),
-      }, { merge: true });
-      return {
-        tag: userTag,
-        displayName,
-      };
-    });
-    await auth.updateUser(req.uid, { displayName }).catch(e => {
-      logger.warn?.('Failed to sync displayName to Firebase Auth', { uid: req.uid, error: e?.message || e });
-    });
-    res.json({ ok: true, ...result });
-  });
-  app.post('/account/profile', updateProfileName);
-  app.put('/account/profile', updateProfileName);
   app.get('/catalog', route(async (req, res) => {
     if (req.reviewGrant) return res.json({ items: [], next: null, serverNow: new Date(now()).toISOString() });
     const { docs, next } = await paged('courses', req.query.cursor);
@@ -434,7 +397,9 @@ export function createStudentApi({
           ? !(typeof sub.unsubscribe_detected_at === 'string' && sub.unsubscribe_detected_at.length > 0)
           : false;
         const billingIssue = Boolean(sub.billing_issues_detected_at);
-        if (!(store === 'TEST_STORE' && environment !== 'SANDBOX')) {
+        if (!store) {
+          logger.warn?.('Ignoring purchase sync with unknown RevenueCat store', { uid: req.uid, store: sub.store ?? null });
+        } else if (!(store === 'TEST_STORE' && environment !== 'SANDBOX')) {
           const purchaseTime = Date.parse(sub.purchase_date || activeEntry.purchase_date) || time;
           const transactionId = String(sub.store_transaction_id || sub.original_transaction_id || `${productId}:${sub.purchase_date || activeEntry.purchase_date || purchaseTime}`);
           const purchaseId = createHash('sha256').update([environment, store, transactionId].join(':')).digest('hex');
@@ -447,11 +412,16 @@ export function createStudentApi({
           await db.runTransaction(async tx => {
             const [receiptSnap, enrollmentSnap, courseSnap, testerSnap] = await tx.getAll(receiptRef, accessRef, courseRef, testerRef);
             if (!courseSnap.exists) throw new AppError(404, 'Course not found.');
-            const unlistedAppStoreSandbox = environment === 'SANDBOX' && !testerSnap.exists && store === 'APP_STORE';
-            if (environment === 'SANDBOX' && !testerSnap.exists && !unlistedAppStoreSandbox) return;
+            const sandboxPolicy = evaluateSandboxAccess({
+              environment,
+              store,
+              isAllowListedTester: testerSnap.exists,
+            });
+            if (!sandboxPolicy.allowed) return;
+            const unlistedAppStoreSandbox = sandboxPolicy.limitedReviewWindow;
             if (receiptSnap.exists && (receiptSnap.data().uid !== req.uid || receiptSnap.data().status === 'refunded')) return;
 
-            const accessDays = unlistedAppStoreSandbox ? 1 : (courseSnap.data().accessDays || 30);
+            const accessDays = unlistedAppStoreSandbox ? sandboxPolicy.maxAccessDays : (courseSnap.data().accessDays || 30);
             const candidateExpiries = [sub.expires_date, sub.grace_period_expires_date, activeEntry.expires_date]
               .map(val => (val ? Date.parse(val) : NaN))
               .filter(ms => Number.isFinite(ms) && ms > purchaseTime);
@@ -497,14 +467,17 @@ export function createStudentApi({
             }
             const existing = enrollmentSnap.data();
             const existingAutoRenew = typeof existing?.autoRenewing === 'boolean' ? existing.autoRenewing : existing?.autoRenew;
-            if (
-              existing?.status !== 'active' ||
-              (Date.parse(existing.expiresAt) || 0) < expiryMs ||
+            const existingExpiryMs = Date.parse(existing?.expiresAt) || 0;
+            const flagsChanged =
               existingAutoRenew !== autoRenewing ||
-              Boolean(existing?.billingIssue) !== billingIssue
-            ) {
+              Boolean(existing?.billingIssue) !== billingIssue;
+            if (existing?.status !== 'active' || existingExpiryMs < expiryMs) {
+              const nextExpiryMs = existing?.status === 'active'
+                ? Math.max(existingExpiryMs, expiryMs)
+                : expiryMs;
               tx.set(accessRef, {
                 ...record,
+                expiresAt: new Date(nextExpiryMs).toISOString(),
                 purchaseId,
                 status: 'active',
                 billingIssue,
@@ -512,6 +485,13 @@ export function createStudentApi({
                 autoRenewing,
                 autoRenew: autoRenewing,
               });
+            } else if (flagsChanged) {
+              tx.set(accessRef, {
+                billingIssue,
+                ...(sub.grace_period_expires_date ? { gracePeriodExpiresAt: sub.grace_period_expires_date } : {}),
+                autoRenewing,
+                autoRenew: autoRenewing,
+              }, { merge: true });
             }
           });
         }
@@ -553,11 +533,24 @@ export function createStudentApi({
       };
     });
     const legal = {};
+    const legalVersionSnaps = await Promise.all(LEGAL_DOC_TYPES.map((type, index) => {
+      const snap = legalSnaps[index];
+      const data = snap.exists ? snap.data() : null;
+      return data?.latestVersion > 0
+        ? getHotDoc(`legal_docs/${type}/versions/${data.latestVersion}`)
+        : Promise.resolve(null);
+    }));
     LEGAL_DOC_TYPES.forEach((type, index) => {
       const snap = legalSnaps[index];
       const data = snap.exists ? snap.data() : null;
-      if (data?.latestVersion > 0) {
-        legal[type] = { version: data.latestVersion, title: data.draftTitle || type, publishedAt: data.publishedAt || data.updatedAt || null };
+      const versionSnap = legalVersionSnaps[index];
+      const versionData = versionSnap?.exists ? versionSnap.data() : null;
+      if (data?.latestVersion > 0 && versionData) {
+        legal[type] = {
+          version: data.latestVersion,
+          title: typeof versionData.title === 'string' && versionData.title ? versionData.title : type,
+          publishedAt: versionData.publishedAt || data.publishedAt || null,
+        };
       }
     });
     const payload = { content, announcements, legal };
@@ -580,25 +573,36 @@ export function createStudentApi({
           : Promise.resolve(null)
       )),
     );
-    const items = LEGAL_DOC_TYPES.map((type, index) => {
-      const docData = legalSnaps[index].exists ? legalSnaps[index].data() : {};
+    const items = await Promise.all(LEGAL_DOC_TYPES.map(async (type, index) => {
       const versionData = versionSnaps[index]?.exists ? versionSnaps[index].data() : {};
       const consentData = consentSnaps[index].exists ? consentSnaps[index].data() : null;
       const latestVersion = latestVersions[index];
       const acceptedVersion = consentData?.version || 0;
-      const material = versionData.material === true;
+      let material = versionData.material === true;
+      if (latestVersion > 0 && acceptedVersion < latestVersion && !material) {
+        const intermediateVersions = [];
+        for (let v = acceptedVersion + 1; v < latestVersion; v += 1) {
+          intermediateVersions.push(v);
+        }
+        if (intermediateVersions.length > 0) {
+          const intermediateSnaps = await Promise.all(
+            intermediateVersions.map(v => getHotDoc(`legal_docs/${type}/versions/${v}`)),
+          );
+          material = intermediateSnaps.some(snap => snap?.exists && snap.data()?.material === true);
+        }
+      }
       return {
         type,
         latestVersion,
         acceptedVersion,
         acceptedAt: consentData?.acceptedAt || null,
         material,
-        title: versionData.title || docData.draftTitle || type,
+        title: versionData.title || type,
         changeSummary: versionData.changeSummary || '',
         effectiveAt: versionData.effectiveAt || versionData.publishedAt || null,
         needsAcceptance: latestVersion > 0 && acceptedVersion < latestVersion && material,
       };
-    });
+    }));
     res.json({ items });
   }));
 
@@ -611,6 +615,7 @@ export function createStudentApi({
     requireValue(appVersion.length <= 32, 'Invalid app version.');
     const versionRef = db.doc(`legal_docs/${type}/versions/${version}`);
     const consentRef = db.doc(`users/${req.uid}/consents/${type}`);
+    const historyRef = db.doc(`users/${req.uid}/consents_history/${type}_${version}`);
     const acceptedAt = new Date(now()).toISOString();
     const record = {
       type,
@@ -618,12 +623,20 @@ export function createStudentApi({
       acceptedAt,
       ...(appVersion ? { appVersion } : {}),
     };
-    await db.runTransaction(async tx => {
-      const versionSnap = await tx.get(versionRef);
+    const responseRecord = await db.runTransaction(async tx => {
+      const [versionSnap, consentSnap, historySnap] = await tx.getAll(versionRef, consentRef, historyRef);
       requireValue(versionSnap.exists, 'Legal document version not found.', 404);
-      tx.set(consentRef, record);
+      if (!historySnap.exists) {
+        tx.create(historyRef, record);
+      }
+      const existing = consentSnap.exists ? consentSnap.data() : null;
+      if (!existing || (existing.version || 0) < version) {
+        tx.set(consentRef, record);
+        return record;
+      }
+      return existing;
     });
-    res.json({ ok: true, ...record });
+    res.json({ ok: true, ...responseRecord });
   }));
 
   app.post('/account/consent', route(async (req, res) => {
@@ -644,25 +657,213 @@ export function createStudentApi({
       acceptedAt,
       ...(appVersion ? { appVersion } : {}),
     };
-    const writes = [db.doc(`users/${req.uid}/consents/account`).set(record)];
+    const entries = [
+      {
+        type: 'account',
+        version,
+        consentRef: db.doc(`users/${req.uid}/consents/account`),
+        historyRef: db.doc(`users/${req.uid}/consents_history/account_${version}`),
+        record,
+      },
+    ];
     if (termsVersion !== null) {
-      writes.push(db.doc(`users/${req.uid}/consents/terms`).set({
+      entries.push({
         type: 'terms',
         version: termsVersion,
-        acceptedAt,
-        ...(appVersion ? { appVersion } : {}),
-      }));
+        consentRef: db.doc(`users/${req.uid}/consents/terms`),
+        historyRef: db.doc(`users/${req.uid}/consents_history/terms_${termsVersion}`),
+        record: {
+          type: 'terms',
+          version: termsVersion,
+          acceptedAt,
+          ...(appVersion ? { appVersion } : {}),
+        },
+      });
     }
     if (privacyVersion !== null) {
-      writes.push(db.doc(`users/${req.uid}/consents/privacy`).set({
+      entries.push({
         type: 'privacy',
         version: privacyVersion,
-        acceptedAt,
-        ...(appVersion ? { appVersion } : {}),
-      }));
+        consentRef: db.doc(`users/${req.uid}/consents/privacy`),
+        historyRef: db.doc(`users/${req.uid}/consents_history/privacy_${privacyVersion}`),
+        record: {
+          type: 'privacy',
+          version: privacyVersion,
+          acceptedAt,
+          ...(appVersion ? { appVersion } : {}),
+        },
+      });
     }
-    await Promise.all(writes);
-    res.json({ ok: true, ...record });
+    const responseRecord = await db.runTransaction(async tx => {
+      const refs = entries.flatMap(entry => [entry.consentRef, entry.historyRef]);
+      const snaps = await tx.getAll(...refs);
+      let accountOut = record;
+      entries.forEach((entry, index) => {
+        const consentSnap = snaps[index * 2];
+        const historySnap = snaps[index * 2 + 1];
+        if (!historySnap.exists) {
+          tx.create(entry.historyRef, entry.record);
+        }
+        const existing = consentSnap.exists ? consentSnap.data() : null;
+        if (entry.type === 'account' && existing) {
+          const nextVersion = Math.max(existing.version || 0, entry.version);
+          const nextTerms = termsVersion !== null
+            ? Math.max(existing.termsVersion || 0, termsVersion)
+            : (existing.termsVersion ?? null);
+          const nextPrivacy = privacyVersion !== null
+            ? Math.max(existing.privacyVersion || 0, privacyVersion)
+            : (existing.privacyVersion ?? null);
+          const changed =
+            nextVersion > (existing.version || 0) ||
+            (nextTerms !== null && nextTerms > (existing.termsVersion || 0)) ||
+            (nextPrivacy !== null && nextPrivacy > (existing.privacyVersion || 0));
+          if (changed) {
+            const merged = {
+              type: 'account',
+              version: nextVersion,
+              ...(nextTerms !== null ? { termsVersion: nextTerms } : {}),
+              ...(nextPrivacy !== null ? { privacyVersion: nextPrivacy } : {}),
+              acceptedAt,
+              ...(appVersion ? { appVersion } : {}),
+            };
+            tx.set(entry.consentRef, merged);
+            accountOut = merged;
+          } else {
+            accountOut = existing;
+          }
+        } else if (!existing || (existing.version || 0) < entry.version) {
+          tx.set(entry.consentRef, entry.record);
+        }
+      });
+      return accountOut;
+    });
+    res.json({ ok: true, ...responseRecord });
+  }));
+
+  app.get('/support/unread-count', route(async (req, res) => {
+    const snap = await db.collection('support_tickets')
+      .where('uid', '==', req.uid)
+      .limit(100)
+      .get();
+    const unreadCount = snap.docs.filter(d => isTicketUnreadForUser(d.data())).length;
+    res.json({ unreadCount });
+  }));
+
+  app.post('/support/tickets', route(async (req, res) => {
+    requireValue(!req.reviewGrant, 'Reviewer accounts cannot submit support requests.', 403);
+    const time = now();
+    const input = validateTicketInput(req.body, { requireContact: false });
+    await enforceWindowRateLimit({
+      db,
+      key: `sup_user_${req.uid}`,
+      limit: SUPPORT_MAX_DAILY_USER_TICKETS,
+      windowMs: DAY_MS,
+      nowMs: time,
+      message: 'You can create up to 5 support requests per day.',
+    });
+    const nowIso = new Date(time).toISOString();
+    const ticketRef = db.collection('support_tickets').doc();
+    const messageRef = db.doc(`support_tickets/${ticketRef.id}/messages/${randomUUID()}`);
+    const ticketData = {
+      ticketNumber: generateTicketNumber(),
+      category: input.category,
+      subject: input.subject,
+      status: 'open',
+      createdAt: nowIso,
+      lastMessageAt: nowIso,
+      dueAt: computeDueAtIso(input.category, time),
+      resolvedAt: null,
+      lastMessageSender: 'user',
+      lastStaffReplyAt: null,
+      lastUserReadAt: nowIso,
+      uid: req.uid,
+      contact: input.contact || (req.identity.email ? req.identity.email.toLowerCase() : null),
+    };
+    const messageData = {
+      sender: 'user',
+      body: input.body,
+      createdAt: nowIso,
+    };
+    await db.runTransaction(async tx => {
+      tx.create(ticketRef, ticketData);
+      tx.create(messageRef, messageData);
+    });
+    res.status(201).json({
+      ticket: sanitizeTicketForUser(ticketRef.id, ticketData),
+      message: sanitizeMessage(messageRef.id, messageData),
+    });
+  }));
+
+  app.get('/support/tickets', route(async (req, res) => {
+    const snap = await db.collection('support_tickets')
+      .where('uid', '==', req.uid)
+      .limit(100)
+      .get();
+    const items = snap.docs
+      .map(d => sanitizeTicketForUser(d.id, d.data()))
+      .sort((a, b) => (b.lastMessageAt || '').localeCompare(a.lastMessageAt || ''));
+    res.json({ items });
+  }));
+
+  app.get('/support/tickets/:id', route(async (req, res) => {
+    const ticketId = id(req.params.id);
+    const ticketRef = db.doc(`support_tickets/${ticketId}`);
+    const ticketSnap = await ticketRef.get();
+    requireValue(ticketSnap.exists && ticketSnap.data()?.uid === req.uid, 'Support request not found.', 404);
+    const data = ticketSnap.data();
+    const msgSnap = await db.collection(`support_tickets/${ticketId}/messages`)
+      .orderBy('createdAt', 'asc')
+      .limit(200)
+      .get();
+    const messages = msgSnap.docs.map(d => sanitizeMessage(d.id, d.data()));
+    const readIso = new Date(now()).toISOString();
+    if (isTicketUnreadForUser(data)) {
+      await ticketRef.update({ lastUserReadAt: readIso }).catch(() => {});
+    }
+    res.json({
+      ticket: sanitizeTicketForUser(ticketId, { ...data, lastUserReadAt: readIso }),
+      messages,
+    });
+  }));
+
+  app.post('/support/tickets/:id/reply', route(async (req, res) => {
+    const ticketId = id(req.params.id);
+    const replyBody = validateReplyBody(req.body?.body, req.body?.attachments);
+    const time = now();
+    const nowIso = new Date(time).toISOString();
+    const ticketRef = db.doc(`support_tickets/${ticketId}`);
+    const messageRef = db.doc(`support_tickets/${ticketId}/messages/${randomUUID()}`);
+    const messageData = {
+      sender: 'user',
+      body: replyBody,
+      createdAt: nowIso,
+    };
+    const updatedTicket = await db.runTransaction(async tx => {
+      const snap = await tx.get(ticketRef);
+      requireValue(snap.exists && snap.data()?.uid === req.uid, 'Support request not found.', 404);
+      const data = snap.data();
+      const nextStatus = data.status === 'resolved' || data.status === 'awaiting_user' ? 'open' : (data.status || 'open');
+      tx.create(messageRef, messageData);
+      tx.update(ticketRef, {
+        status: nextStatus,
+        lastMessageAt: nowIso,
+        lastMessageSender: 'user',
+        lastUserReadAt: nowIso,
+        ...(nextStatus === 'open' ? { resolvedAt: null } : {}),
+      });
+      return {
+        ...data,
+        status: nextStatus,
+        lastMessageAt: nowIso,
+        lastMessageSender: 'user',
+        lastUserReadAt: nowIso,
+        ...(nextStatus === 'open' ? { resolvedAt: null } : {}),
+      };
+    });
+    res.status(201).json({
+      ticket: sanitizeTicketForUser(ticketId, updatedTicket),
+      message: sanitizeMessage(messageRef.id, messageData),
+    });
   }));
 
   app.use((req, res) => res.status(404).json({ error: 'This operation is unavailable.' }));

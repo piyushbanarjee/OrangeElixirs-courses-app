@@ -8,24 +8,16 @@ export function UsersPanel({ items }) {
       <table>
         <thead>
           <tr>
-            <th>Student</th>
             <th>Account ID</th>
-            <th>Last profile update</th>
+            <th>Email</th>
+            <th>Last updated</th>
           </tr>
         </thead>
         <tbody>
           {items.map(student => (
             <tr key={student.id}>
-              <td>
-                <div className="person">
-                  <div className="avatar">{student.displayName?.[0] || 'S'}</div>
-                  <div>
-                    <strong>{student.displayName || 'Student'}</strong>
-                    {student.email && <small>{student.email}</small>}
-                  </div>
-                </div>
-              </td>
               <td><code>{student.id}</code></td>
+              <td>{student.email || <span className="muted">Hidden (viewer role)</span>}</td>
               <td>{dateLabel(student.updatedAt)}</td>
             </tr>
           ))}
@@ -47,10 +39,9 @@ export function StaffPanel({ items, setAction }) {
             <tr key={member.id}>
               <td>
                 <div className="person">
-                  <div className="avatar official">{member.role === 'owner' ? 'O' : 'M'}</div>
+                  <div className="avatar official">{member.role === 'owner' ? 'O' : 'V'}</div>
                   <div>
-                    <strong>{member.displayName || member.email}</strong>
-                    <small>{member.email}</small>
+                    <strong>{member.email}</strong>
                   </div>
                 </div>
               </td>

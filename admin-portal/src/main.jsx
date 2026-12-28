@@ -1,7 +1,7 @@
 import React, { useEffect, useState, useRef } from 'react';
 import { createRoot } from 'react-dom/client';
 import { onAuthStateChanged } from 'firebase/auth';
-import { LayoutDashboard, BookOpen, FileText, ShieldCheck, Users, Settings2, LogOut, Plus, ArrowUpRight, X, ChevronRight, Search, Check, Menu, History, AlertCircle, LoaderCircle, RefreshCw } from 'lucide-react';
+import { LayoutDashboard, BookOpen, FileText, ShieldCheck, Users, Settings2, LifeBuoy, IndianRupee, LogOut, Plus, ArrowUpRight, X, ChevronRight, Search, Check, Menu, History, AlertCircle, LoaderCircle, RefreshCw } from 'lucide-react';
 import { auth, api, login, logout, configured, resolveRedirectLogin } from './firebase';
 import { createDemoApi } from './demo';
 import { blankCourse } from './model.mjs';
@@ -10,13 +10,17 @@ import { ActionDialog, Badge, Brand, Empty, Loading, sortNewest } from './compon
 import AnalyticsOverview from './features/AnalyticsOverview';
 import CoursesPanel from './features/CoursesPanel';
 import ContentPanel from './features/ContentPanel';
+import SupportPanel from './features/SupportPanel';
+import RevenuePanel from './features/RevenuePanel';
 import { AuditLogPanel, StaffPanel, UsersPanel } from './features/DirectoryPanels';
 import './style.css';
 
 const navigation = [
   ['overview', 'Overview', LayoutDashboard],
+  ['revenue', 'Revenue', IndianRupee],
   ['courses', 'Course', BookOpen],
   ['content', 'Content', FileText],
+  ['support', 'Support', LifeBuoy],
   ['users', 'Students', Users],
   ['staff', 'Team access', Settings2],
   ['admin_audit', 'Activity log', History],
@@ -75,11 +79,12 @@ function App() {
     return () => clearTimeout(timer);
   }, [notice]);
 
+  const hasSession = Boolean(session);
   useEffect(() => {
-    if (demo || !session) return;
+    if (demo || !hasSession) return;
     const timer = setInterval(() => api('/session').then(setSession).catch(e => { setSession(null); setError(e.message); }), 60000);
     return () => clearInterval(timer);
-  }, [demo, Boolean(session)]);
+  }, [demo, hasSession]);
 
   const run = async (task, message = 'Changes saved.') => {
     setPending(true);
@@ -188,7 +193,7 @@ function App() {
           <button className="nav-item" onClick={signOut}><LogOut size={18}/>Sign out</button>
           <div className="account">
             <div className="account-avatar">{owner ? 'O' : 'A'}</div>
-            <div><strong>{owner ? 'Workspace owner' : 'Workspace admin'}</strong><small>{session.email}</small></div>
+            <div><strong>{owner ? 'Workspace owner' : 'Workspace viewer'}</strong><small>{session.email}</small></div>
           </div>
         </div>
       </aside>
@@ -231,7 +236,7 @@ function App() {
   );
 }
 
-function Workspace({ page, initialSearch = '', request, owner, run, pending, version, navigate }) {
+function Workspace({ page, initialSearch = '', request, owner, session, run, pending, version, navigate }) {
   const [items, setItems] = useState([]);
   const [next, setNext] = useState(null);
   const [stats, setStats] = useState(null);
@@ -241,10 +246,11 @@ function Workspace({ page, initialSearch = '', request, owner, run, pending, ver
   const [action, setAction] = useState(null);
 
   const serverSearch = page === 'users';
-  const buildPath = (append = false) => {
+  const searchQuery = serverSearch ? search.trim() : '';
+  const buildPath = (cursor = null) => {
     const params = new URLSearchParams();
-    if (append && next) params.set('cursor', next);
-    if (serverSearch && search.trim()) params.set('q', search.trim());
+    if (cursor) params.set('cursor', cursor);
+    if (searchQuery) params.set('q', searchQuery);
     const qs = params.toString();
     return `/${page}${qs ? `?${qs}` : ''}`;
   };
@@ -258,7 +264,7 @@ function Workspace({ page, initialSearch = '', request, owner, run, pending, ver
         setStats(overview);
         setItems(sortNewest(courses.items));
       } else {
-        const result = await request(buildPath(append));
+        const result = await request(buildPath(append ? next : null));
         setItems(old => append ? [...old, ...result.items] : sortNewest(result.items));
         setNext(result.next);
       }
@@ -271,7 +277,7 @@ function Workspace({ page, initialSearch = '', request, owner, run, pending, ver
 
   useEffect(() => {
     let active = true;
-    const delay = serverSearch && search.trim() ? 250 : 0;
+    const delay = searchQuery ? 250 : 0;
     const timer = setTimeout(async () => {
       setLoading(true);
       try {
@@ -279,7 +285,10 @@ function Workspace({ page, initialSearch = '', request, owner, run, pending, ver
           const [overview, courses] = await Promise.all([request('/overview'), request('/courses')]);
           if (active) { setStats(overview); setItems(sortNewest(courses.items)); }
         } else {
-          const result = await request(buildPath(false));
+          const params = new URLSearchParams();
+          if (searchQuery) params.set('q', searchQuery);
+          const qs = params.toString();
+          const result = await request(`/${page}${qs ? `?${qs}` : ''}`);
           if (active) { setItems(sortNewest(result.items)); setNext(result.next); }
         }
         if (active) setError('');
@@ -290,14 +299,14 @@ function Workspace({ page, initialSearch = '', request, owner, run, pending, ver
       }
     }, delay);
     return () => { active = false; clearTimeout(timer); };
-  }, [page, version, ...(serverSearch ? [search] : [])]);
+  }, [page, version, request, searchQuery]);
 
   const filtered = items
     .filter(item => JSON.stringify([item.title, item.displayName, item.email, item.action, item.actorEmail]).toLowerCase().includes(search.toLowerCase()));
 
   const names = {
-    users: ['The people behind the progress.', 'Student identities and profile updates.'],
-    staff: ['A trusted team.', 'Manage admin team access for your workspace.'],
+    users: ['The people behind the progress.', 'Registered student accounts and account IDs.'],
+    staff: ['A trusted team.', 'Manage viewer access for your workspace.'],
     admin_audit: ['A clear record.', 'Every administrative change, attributed to a real account.'],
   };
 
@@ -307,6 +316,14 @@ function Workspace({ page, initialSearch = '', request, owner, run, pending, ver
 
   if (page === 'content') {
     return <ContentPanel request={request} run={run} pending={pending}/>;
+  }
+
+  if (page === 'revenue') {
+    return <RevenuePanel request={request} run={run} pending={pending} owner={owner}/>;
+  }
+
+  if (page === 'support') {
+    return <SupportPanel request={request} run={run} pending={pending} owner={owner}/>;
   }
 
   if (page === 'courses') {
@@ -334,7 +351,7 @@ function Workspace({ page, initialSearch = '', request, owner, run, pending, ver
           <h1>{names[page][0]}</h1>
           <p>{names[page][1]}</p>
         </div>
-        {page === 'staff' && <button className="primary" onClick={() => setAction({ kind: 'invite' })}><Plus size={17}/>Add admin</button>}
+        {page === 'staff' && <button className="primary" onClick={() => setAction({ kind: 'invite' })}><Plus size={17}/>Add viewer</button>}
       </div>
       <div className="toolbar">
         <div className="search">

@@ -8,7 +8,7 @@ import { clearUserPdfCache } from '../services/pdfCache';
 import { clearBiometricPref, getBiometricAvailability, isBiometricEnabled, setBiometricEnabled } from '../security/biometrics';
 import { pinStore } from '../security/pin';
 import { lockSession } from '../security/session';
-import { resetPurchases } from '../services/purchases';
+import { resetPurchases, restorePurchases } from '../services/purchases';
 import { StudioButton, StudioScreen, studio, studioStyles } from '../components/StudioScreen';
 import { colors } from '../theme/colors';
 
@@ -93,6 +93,7 @@ export function AccountSettingsScreen({ navigation }) {
 
 export default function SettingsScreen({ navigation }) {
   const [busy, setBusy] = useState(false);
+  const [restoring, setRestoring] = useState(false);
   const [version, setVersion] = useState(0);
   const [biometricsAvailable, setBiometricsAvailable] = useState(false);
   const [biometricOn, setBiometricOn] = useState(false);
@@ -131,9 +132,39 @@ export default function SettingsScreen({ navigation }) {
     }
   }
 
+  const handleRestorePurchases = async () => {
+    if (restoring) return;
+    setRestoring(true);
+    try {
+      const result = await restorePurchases('orange-elixirs-course');
+      const active = result?.course?.access?.state === 'active' || result?.active === true;
+      Alert.alert(
+        active ? 'Purchases restored' : 'No active purchases found',
+        active
+          ? 'Your course access has been restored.'
+          : 'No active store purchases were found for this account.',
+      );
+    } catch (e) {
+      if (!e?.userCancelled && e?.purchaseKind !== 'cancelled') {
+        Alert.alert('Could not restore purchases', e?.message || 'Please try again.');
+      }
+    } finally {
+      setRestoring(false);
+    }
+  };
+
   return (
     <StudioScreen header>
       <Text accessibilityRole="header" style={studioStyles.heading}>Settings</Text>
+      <View style={studioStyles.card}>
+        <Text accessibilityRole="header" style={studioStyles.label}>Subscription</Text>
+        <StudioButton
+          title={restoring ? 'Restoring…' : 'Restore Purchases'}
+          secondary
+          disabled={restoring}
+          onPress={handleRestorePurchases}
+        />
+      </View>
       <View style={studioStyles.card}>
         <Text accessibilityRole="header" style={studioStyles.label}>Security</Text>
         <StudioButton title="Change PIN" secondary onPress={() => navigation.navigate('PinLogin', { changePin: true })}/>
@@ -173,7 +204,9 @@ export default function SettingsScreen({ navigation }) {
         />
       </View>
       <View style={studioStyles.card}>
-        <Text accessibilityRole="header" style={studioStyles.label}>Support</Text>
+        <Text accessibilityRole="header" style={studioStyles.label}>Help & Support</Text>
+        <StudioButton title="New request" secondary onPress={() => navigation.navigate('NewSupportRequest')}/>
+        <StudioButton title="My requests" secondary onPress={() => navigation.navigate('Support')}/>
         <StudioButton
           title="Contact support"
           secondary

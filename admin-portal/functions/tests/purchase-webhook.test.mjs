@@ -242,3 +242,94 @@ test('verified pass is idempotent, stacks, gates sandbox by tester allowlist, an
   }), 204);
   assert.equal(records.has('users/reviewer/purchases/' + createHash('sha256').update('SANDBOX:TEST_STORE:test-2').digest('hex')), true);
 });
+
+test('webhook ignores late-arriving older events and records orphaned purchases for missing Auth users', async () => {
+  const now = Date.parse('2026-12-10T00:00:00.000Z');
+  const db = createMockDb([['courses/course', { title: 'Sample' }]]);
+  const { records } = db;
+  const auth = {
+    getUser: async uid => {
+      if (uid === 'deleted-user') {
+        const err = new Error('User not found');
+        err.code = 'auth/user-not-found';
+        throw err;
+      }
+      return { uid };
+    },
+  };
+  const webhook = createPurchaseWebhook({
+    db,
+    auth,
+    secret: 'example',
+    courseId: 'course',
+    products: { APP_STORE: 'pass', PLAY_STORE: 'play_pass' },
+    now: () => now,
+  });
+  const send = body => webhook({
+    method: 'POST',
+    get: () => 'Bearer example',
+    body: { event: body },
+  }, { sendStatus: status => status });
+
+  // Newer RENEWAL arrives first at t = now.
+  assert.equal(await send({
+    id: 'evt-new-renewal',
+    type: 'RENEWAL',
+    store: 'MAC_APP_STORE',
+    product_id: 'pass',
+    transaction_id: 'sub-ordered',
+    app_user_id: 'alice',
+    environment: 'PRODUCTION',
+    purchased_at_ms: now,
+    event_timestamp_ms: now,
+    expiration_at_ms: now + 30 * 86400000,
+  }), 204);
+  assert.equal(records.get('users/alice/enrollments/course').status, 'active');
+  assert.equal(records.get('users/alice/enrollments/course').source, 'APP_STORE');
+
+  // Stale EXPIRATION with older event_timestamp_ms arrives late and MUST be ignored.
+  assert.equal(await send({
+    id: 'evt-stale-exp',
+    type: 'EXPIRATION',
+    store: 'APP_STORE',
+    product_id: 'pass',
+    transaction_id: 'sub-ordered',
+    app_user_id: 'alice',
+    environment: 'PRODUCTION',
+    event_timestamp_ms: now - 5000,
+  }), 204);
+  assert.equal(records.get('users/alice/enrollments/course').status, 'active');
+  assert.ok(records.has('processed_events/rc_evt-stale-exp'));
+
+  // Missing Firebase Auth user writes to orphaned_purchases instead of crediting account.
+  assert.equal(await send({
+    id: 'evt-orphan',
+    type: 'INITIAL_PURCHASE',
+    store: 'APP_STORE',
+    product_id: 'pass',
+    transaction_id: 'tx-orphan',
+    app_user_id: 'deleted-user',
+    environment: 'PRODUCTION',
+    purchased_at_ms: now,
+    event_timestamp_ms: now,
+    expiration_at_ms: now + 30 * 86400000,
+  }), 204);
+  const orphanId = createHash('sha256').update('PRODUCTION:APP_STORE:tx-orphan').digest('hex');
+  assert.equal(records.has('users/deleted-user/enrollments/course'), false);
+  assert.equal(records.has('users/deleted-user/purchases/' + orphanId), false);
+  assert.equal(records.get('orphaned_purchases/' + orphanId).uid, 'deleted-user');
+  assert.equal(records.get('orphaned_purchases/' + orphanId).reason, 'auth_user_not_found');
+
+  // Unknown store is rejected instead of mapping to APP_STORE.
+  assert.equal(await send({
+    id: 'evt-unknown-store',
+    type: 'INITIAL_PURCHASE',
+    store: 'AMAZON',
+    product_id: 'pass',
+    transaction_id: 'tx-amazon',
+    app_user_id: 'alice',
+    environment: 'SANDBOX',
+    purchased_at_ms: now,
+  }), 204);
+  assert.equal(records.has('processed_events/rc_evt-unknown-store'), false);
+});

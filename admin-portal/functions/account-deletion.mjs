@@ -221,7 +221,11 @@ export async function cleanupAbandonedAccounts({ db, auth, now = Date.now, pageS
     for (const docSnap of snap.docs) {
       const uid = docSnap.id;
       const data = docSnap.data() || {};
-      const pendingUntilMs = parsePendingUntil(data.pendingUntil);
+      const rawPendingUntilMs = parsePendingUntil(data.pendingUntil);
+      const firstSetMs = parsePendingUntil(data.pendingFirstSetAt);
+      const pendingUntilMs = firstSetMs > 0
+        ? Math.min(rawPendingUntilMs, firstSetMs + 7 * DAY_MS)
+        : rawPendingUntilMs;
       if (pendingUntilMs > time) {
         skipped++;
         continue;

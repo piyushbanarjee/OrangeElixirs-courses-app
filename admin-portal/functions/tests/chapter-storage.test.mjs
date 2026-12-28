@@ -31,3 +31,44 @@ test('private chapter delivery signs only owned PDFs and never outlasts enrollme
   assert.equal(stored.options.metadata.cacheControl, 'public, max-age=300');
   assert.equal(bundle.bundleUrl, 'https://storage.googleapis.com/test-notes/public/content-bundle.json');
 });
+
+test('public free chapter PDFs are stored at public/free/{chapterId}-{rev}.pdf with immutable cache headers and cleaned up', async () => {
+  const objects = new Map();
+  const bucket = {
+    name: 'test-notes',
+    file: name => ({
+      save: async (bytes, options) => { objects.set(name, { bytes, options }); },
+      download: async () => {
+        if (!objects.has(name)) throw Object.assign(new Error('not found'), { code: 404 });
+        return [objects.get(name).bytes];
+      },
+    }),
+    getFiles: async ({ prefix }) => {
+      const matched = [...objects.keys()]
+        .filter(k => k.startsWith(prefix))
+        .map(name => ({
+          name,
+          delete: async () => { objects.delete(name); },
+        }));
+      return [matched];
+    },
+  };
+
+  const library = createChapterStorage(bucket);
+  const { pdfUrl } = await library.uploadPdf(Buffer.from('%PDF-1.7-free').toString('base64'));
+  await assert.rejects(
+    library.publishFreeChapterPdf({ chapterId: 'ch1', rev: 'r1', sourcePdfUrl: 'https://other.example/evil.pdf' }),
+    /unavailable/,
+  );
+
+  const v1 = await library.publishFreeChapterPdf({ chapterId: 'ch1', rev: 'r1', sourcePdfUrl: pdfUrl });
+  assert.equal(v1.path, 'public/free/ch1-r1.pdf');
+  assert.equal(v1.url, 'https://storage.googleapis.com/test-notes/public/free/ch1-r1.pdf');
+  assert.equal(objects.get('public/free/ch1-r1.pdf').options.metadata.cacheControl, 'public, max-age=31536000, immutable');
+
+  const v2 = await library.publishFreeChapterPdf({ chapterId: 'ch1', rev: 'r2', sourcePdfUrl: pdfUrl });
+  const removed = await library.removeFreeChapterPdfs('ch1', { keepPath: v2.path });
+  assert.equal(removed, 1);
+  assert.equal(objects.has('public/free/ch1-r1.pdf'), false);
+  assert.equal(objects.has('public/free/ch1-r2.pdf'), true);
+});

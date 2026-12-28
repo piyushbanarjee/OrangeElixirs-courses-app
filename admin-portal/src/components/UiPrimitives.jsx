@@ -46,10 +46,12 @@ export function Field({ label, children, hint }) {
 
 export function Dialog({ title, children, close, wide = false }) {
   const ref = useRef(null);
+  const closeRef = useRef(close);
+  closeRef.current = close;
   useEffect(() => {
     const element = ref.current;
     element.showModal();
-    const cancel = e => { e.preventDefault(); close(); };
+    const cancel = e => { e.preventDefault(); closeRef.current(); };
     element.addEventListener('cancel', cancel);
     return () => element.removeEventListener('cancel', cancel);
   }, []);
@@ -83,8 +85,8 @@ export function ActionDialog({ action, close, request, run, pending }) {
   const [error, setError] = useState('');
 
   const titles = {
-    invite: 'Add a workspace admin',
-    revoke: 'Remove admin access',
+    invite: 'Add a workspace viewer',
+    revoke: 'Remove viewer access',
   };
 
   const submit = async e => {
@@ -99,7 +101,7 @@ export function ActionDialog({ action, close, request, run, pending }) {
         try { return await operations[action.kind](); }
         catch (err) { setError(err.message); throw err; }
       },
-      action.kind === 'invite' ? 'Admin access granted.' : 'Action completed.',
+      action.kind === 'invite' ? 'Viewer access granted.' : 'Action completed.',
     );
     if (ok) close();
   };
@@ -111,7 +113,7 @@ export function ActionDialog({ action, close, request, run, pending }) {
           {error && <div className="error" role="alert">{error}</div>}
           {action.kind === 'invite' && (
             <>
-              <p className="muted">Admins can view the student directory and workspace overview. Course publishing and team management stay with the owner.</p>
+              <p className="muted">Viewers can inspect overview metrics, revenue counts, support tickets, and the student directory. Publishing, team access, and billing actions stay with the owner.</p>
               <Field label="Google account email" hint="They must have signed in with Google at least once.">
                 <input required type="email" value={email} onChange={e => setEmail(e.target.value)}/>
               </Field>

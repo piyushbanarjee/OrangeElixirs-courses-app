@@ -132,7 +132,7 @@ describe('Student learning service', { skip: !process.env.FIRESTORE_EMULATOR_HOS
     const grant = testerGrantRef(db, 'alice@example.test');
     const admin = createApi({ db, auth, chapterCourseId: 'course' });
     await db.doc('staff/owner').set({ role: 'owner', active: true });
-    await db.doc('staff/mod').set({ role: 'admin', active: true });
+    await db.doc('staff/mod').set({ role: 'viewer', active: true });
     const invite = uid => request(admin).post('/tester-grants').set('Authorization', 'Bearer ' + uid)
       .send({ email: ' Alice@Example.Test ', accessDays: 30 });
     await invite('mod').expect(403);

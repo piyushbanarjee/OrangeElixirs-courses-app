@@ -12,6 +12,8 @@ import { createChapterStorage } from './chapter-storage.mjs';
 import { createPublicContentHandler } from './public-content.mjs';
 import { createStudentApi } from './student-api.mjs';
 import { createPurchaseWebhook } from './purchase-webhook.mjs';
+import { createPublicSupportApi } from './support-public.mjs';
+import { purgeExpiredResolvedTickets } from './support.mjs';
 
 initializeApp();
 const db = getFirestore();
@@ -34,6 +36,7 @@ if ((process.env.APPLE_PASS_PRODUCT_ID || process.env.GOOGLE_PASS_PRODUCT_ID) &&
 
 const lazyAuth = {
   verifyIdToken: (...args) => getAuth().verifyIdToken(...args),
+  getUser: (...args) => getAuth().getUser(...args),
   updateUser: (...args) => getAuth().updateUser(...args),
   deleteUser: (...args) => getAuth().deleteUser(...args),
   getUserByEmail: (...args) => getAuth().getUserByEmail(...args),
@@ -51,6 +54,9 @@ const lazyStorage = {
   get configured() { return getChapterStorage().configured; },
   uploadPdf: base64 => getChapterStorage().uploadPdf(base64),
   ownsPdf: value => getChapterStorage().ownsPdf(value),
+  freePdfUrl: (chapterId, rev) => getChapterStorage().freePdfUrl(chapterId, rev),
+  publishFreeChapterPdf: args => getChapterStorage().publishFreeChapterPdf(args),
+  removeFreeChapterPdfs: (chapterId, opts) => getChapterStorage().removeFreeChapterPdfs(chapterId, opts),
   signMedia: (path, expiresAt) => getChapterStorage().signMedia(path, expiresAt),
   uploadPublicBundle: payload => getChapterStorage().uploadPublicBundle(payload),
   readPublicBundle: () => getChapterStorage().readPublicBundle(),
@@ -135,6 +141,7 @@ function configurePurchaseWebhook() {
   const revenueCatSecret = defineSecret('REVENUECAT_WEBHOOK_SECRET');
   const handler = createPurchaseWebhook({
     db,
+    auth: lazyAuth,
     secret: () => revenueCatSecret.value(),
     courseId,
     products: getStoreProducts,
@@ -151,6 +158,8 @@ export const purchaseWebhook = webhookEnabled ? configurePurchaseWebhook() : und
 
 const publicContentHandler = createPublicContentHandler({
   readBundle: () => lazyStorage.readPublicBundle(),
+  readCourse: () => db.doc('courses/' + courseId).get().then(snap => (snap.exists ? { ...snap.data(), id: snap.id } : null)),
+  resolveFreePdfUrl: (chapterId, rev) => lazyStorage.freePdfUrl(chapterId, rev),
 });
 
 export const publicContent = onRequest({
@@ -159,3 +168,27 @@ export const publicContent = onRequest({
   maxInstances: 3,
   timeoutSeconds: 15,
 }, publicContentHandler);
+
+const publicSupportApp = createPublicSupportApi({
+  db,
+  appCheck: lazyAppCheck,
+  enforceAppCheck,
+});
+
+export const publicSupportApi = onRequest({
+  region: 'asia-south1',
+  memory: '256MiB',
+  maxInstances: 5,
+  timeoutSeconds: 20,
+}, (req, res) => {
+  if (rejectOversizedBody(req, res, 32 * 1024)) return;
+  req.url = req.url.replace(/^\/public-support(?=\/)/, '') || '/';
+  return publicSupportApp(req, res);
+});
+
+export const cleanupResolvedTicketsJob = onSchedule({
+  schedule: 'every 24 hours',
+  region: 'asia-south1',
+  timeoutSeconds: 300,
+  maxInstances: 1,
+}, () => purgeExpiredResolvedTickets({ db }));

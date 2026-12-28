@@ -56,15 +56,26 @@ export default function ChaptersEditor({
                   <GripVertical size={15} className="drag-handle-icon"/>
                   <span className="lesson-number">{String(index + 1).padStart(2, '0')}</span>
                   <strong>Chapter {index + 1}</strong>
-                  <span className={`badge ${m.isFree ? 'free' : 'paid'}`}><span/>{m.isFree ? 'FREE' : 'PAID'}</span>
-                  <button
-                    type="button"
-                    className="chapter-toggle"
-                    disabled={Boolean(uploading) || chapterBusy}
-                    onClick={() => onToggleAccess(index)}
-                  >
-                    {m.isFree ? 'Set Paid' : 'Set Free'}
-                  </button>
+                  <div className="access-segmented" role="group" aria-label={`Access for chapter ${index + 1}`}>
+                    <button
+                      type="button"
+                      className={m.isFree ? 'active free' : ''}
+                      aria-pressed={Boolean(m.isFree)}
+                      disabled={Boolean(uploading) || chapterBusy}
+                      onClick={() => { if (!m.isFree) onToggleAccess(index); }}
+                    >
+                      Free
+                    </button>
+                    <button
+                      type="button"
+                      className={!m.isFree ? 'active paid' : ''}
+                      aria-pressed={!m.isFree}
+                      disabled={Boolean(uploading) || chapterBusy}
+                      onClick={() => { if (m.isFree) onToggleAccess(index); }}
+                    >
+                      Paid
+                    </button>
+                  </div>
                   <div className="lesson-actions">
                     <button
                       className="icon"

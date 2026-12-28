@@ -2,10 +2,14 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { completedProgress, remainingAccess, formatPrice } from '../src/domain/learning.mjs';
 import {
+  GUEST_CACHE_UID,
+  resolveCacheUid,
   pdfCacheIndexKey,
   chapterCacheKey,
   shouldInvalidateCacheEntry,
   isCachedEntryValid,
+  createAsyncMutex,
+  createSerializedIndexUpdater,
 } from '../src/domain/pdfCacheLogic.mjs';
 import { resolveNotificationTarget, parseAppDeepLink } from '../src/domain/deepLinks.mjs';
 import { classifyPurchaseError } from '../src/domain/purchaseErrors.mjs';
@@ -34,6 +38,42 @@ test('offline PDF cache key invalidates on version change and enforces offline a
   assert.equal(isCachedEntryValid(entry, now), true);
   assert.equal(isCachedEntryValid({ ...entry, accessExpiresAt: '2026-11-30T00:00:00Z' }, now), false);
   assert.equal(isCachedEntryValid({ fileUri: 'file:///cache/free.pdf', isFree: true, accessExpiresAt: null }, now), true);
+  // Guest caching key when nobody is signed in.
+  assert.equal(GUEST_CACHE_UID, 'guest');
+  assert.equal(resolveCacheUid(''), 'guest');
+  assert.equal(resolveCacheUid(null), 'guest');
+  assert.equal(resolveCacheUid(undefined), 'guest');
+  assert.equal(pdfCacheIndexKey(''), 'pdf_cache_index:guest');
+  assert.equal(pdfCacheIndexKey(null), 'pdf_cache_index:guest');
+});
+test('PDF cache index mutex serializes concurrent writes and recovers after errors', async () => {
+  const store = new Map();
+  const mutex = createAsyncMutex();
+  const updateIndex = createSerializedIndexUpdater({
+    mutex,
+    readIndex: async uid => {
+      await new Promise(resolve => setTimeout(resolve, 10));
+      return JSON.parse(store.get(pdfCacheIndexKey(uid)) || '{}');
+    },
+    writeIndex: async (uid, index) => {
+      await new Promise(resolve => setTimeout(resolve, 5));
+      store.set(pdfCacheIndexKey(uid), JSON.stringify(index));
+    },
+  });
+
+  // Two concurrent guest downloads plus a failing task must not overwrite each other or deadlock.
+  const results = await Promise.allSettled([
+    updateIndex(null, index => ({ ...index, 'c1:ch1': { fileUri: 'file:///guest/ch1.pdf', isFree: true } })),
+    updateIndex('', () => { throw new Error('simulated disk glitch'); }),
+    updateIndex(undefined, index => ({ ...index, 'c1:ch2': { fileUri: 'file:///guest/ch2.pdf', isFree: true } })),
+  ]);
+  assert.equal(results[0].status, 'fulfilled');
+  assert.equal(results[1].status, 'rejected');
+  assert.equal(results[2].status, 'fulfilled');
+
+  const finalGuestIndex = JSON.parse(store.get('pdf_cache_index:guest'));
+  assert.equal(finalGuestIndex['c1:ch1'].fileUri, 'file:///guest/ch1.pdf');
+  assert.equal(finalGuestIndex['c1:ch2'].fileUri, 'file:///guest/ch2.pdf');
 });
 test('notification targets and app deep links route to course chapters and notifications without throwing on malformed URLs', () => {
   assert.equal(resolveNotificationTarget({ postId: 'p1', commentId: 'c2' }), null);

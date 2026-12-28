@@ -104,16 +104,18 @@ export default function CourseDetailsScreen({ route, navigation }) {
     if (uid) await AsyncStorage.removeItem(pendingKey(uid, courseId)).catch(() => {});
   };
 
+  const hasCourse = Boolean(course);
+
   useFocusEffect(
     useCallback(() => {
       const uid = auth.currentUser?.uid;
-      if (!course || !uid) return undefined;
+      if (!hasCourse || !uid) return undefined;
       let alive = true;
       getDoc(doc(db, 'users', uid, 'user_progress', courseId))
         .then(snapshot => { if (alive) setCompleted(snapshot.data()?.completedModuleIds || []); })
         .catch(() => { if (alive) setCompleted([]); });
       return () => { alive = false; };
-    }, [course?.id, courseId]),
+    }, [hasCourse, courseId]),
   );
 
   useFocusEffect(
@@ -147,7 +149,7 @@ export default function CourseDetailsScreen({ route, navigation }) {
 
   useEffect(() => {
     let active = true;
-    if (course && access.state !== 'active') {
+    if (hasCourse && access.state !== 'active') {
       Promise.all([
         fetchOfferings().catch(() => ({ primaryPackage: null })),
         fetchPass().catch(() => null),
@@ -160,13 +162,16 @@ export default function CourseDetailsScreen({ route, navigation }) {
       });
     }
     return () => { active = false; };
-  }, [course?.id, access.state]);
+  }, [hasCourse, access.state]);
 
   const openChapter = useCallback(chapter => navigation.navigate('PdfViewer', {
     courseId,
     moduleId: chapter.id,
     title: chapter.title,
     completed: completed.includes(chapter.id),
+    isFree: Boolean(chapter.isFree),
+    freePdfUrl: chapter.freePdfUrl || null,
+    mediaVersion: chapter.mediaVersion || null,
   }), [navigation, courseId, completed]);
 
   const verifyPending = async (targetChapter = null) => {
@@ -262,6 +267,10 @@ export default function CourseDetailsScreen({ route, navigation }) {
   };
 
   const runPurchase = (targetChapter = null) => {
+    if (!auth.currentUser) {
+      navigation.navigate('AgeGate');
+      return;
+    }
     if (offerPkg) return checkout(() => purchasePackage(offerPkg), true, targetChapter);
     if (product) return checkout(() => purchasePass(product), true, targetChapter);
     setActionError('Course checkout is unavailable right now.');
@@ -270,6 +279,10 @@ export default function CourseDetailsScreen({ route, navigation }) {
   const runRestore = async (targetChapter = null) => {
     if (busy) return;
     const uid = auth.currentUser?.uid;
+    if (!uid) {
+      navigation.navigate('SignUp', { intent: 'returning' });
+      return;
+    }
     setBusy(true);
     setActionError('');
     setNotice('');
@@ -312,9 +325,9 @@ export default function CourseDetailsScreen({ route, navigation }) {
   const unlockedChapters = chapters.filter(isUnlocked);
   const readCount = chapters.filter(chapter => completed.includes(chapter.id)).length;
   const nextChapter = unlockedChapters.find(chapter => !completed.includes(chapter.id)) || chapters[0];
-  const priceLabel = offerPkg?.product?.priceString || product?.priceString || '';
-  const priceSuffix = priceLabel ? `${priceLabel}/month` : 'Monthly';
-  const canCheckout = Boolean((offerPkg || product) && course?.status === 'published');
+  const priceLabel = offerPkg?.product?.priceString || product?.priceString || course?.priceText || '';
+  const priceSuffix = priceLabel ? (priceLabel.includes('/') ? priceLabel : `${priceLabel}/month`) : 'Monthly';
+  const canCheckout = Boolean((!auth.currentUser) || ((offerPkg || product) && course?.status === 'published'));
   const openTerms = () => {
     setPaywallChapter(null);
     navigation.navigate('Legal');
@@ -329,13 +342,16 @@ export default function CourseDetailsScreen({ route, navigation }) {
   const handleChapterPress = useCallback(chapter => {
     if (isUnlocked(chapter)) {
       openChapter(chapter);
+    } else if (!auth.currentUser) {
+      triggerSelectionHaptic();
+      navigation.navigate('AgeGate');
     } else {
       triggerSelectionHaptic();
       setActionError('');
       setNotice('');
       setPaywallChapter(chapter);
     }
-  }, [isUnlocked, openChapter]);
+  }, [isUnlocked, openChapter, navigation]);
 
   useEffect(() => {
     if (!initialModuleId || !course || !chapters.length) return;

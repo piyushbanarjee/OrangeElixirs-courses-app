@@ -8,5 +8,9 @@ service firebase.storage {
       allow read: if true;
       allow write: if false;
     }
+    match /public/free/{file} {
+      allow read: if true;
+      allow write: if false;
+    }
   }
 }

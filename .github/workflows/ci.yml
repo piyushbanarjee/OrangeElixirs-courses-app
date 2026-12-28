@@ -22,6 +22,7 @@ jobs:
       - run: npm ci
       - run: npm --prefix admin-portal ci
       - run: npm --prefix admin-portal/functions ci
+      - run: npm run lint
       - run: npm test
       - run: npm --prefix admin-portal test
       - run: npm --prefix admin-portal/functions test

@@ -1,12 +1,22 @@
 import { randomUUID } from 'node:crypto';
 import { requireValue } from './domain.mjs';
 
+const SAFE_PART = /^[a-zA-Z0-9_-]{1,128}$/;
+
+export function freePdfObjectPath(chapterId, rev) {
+  requireValue(SAFE_PART.test(String(chapterId || '')), 'Invalid chapter identifier.');
+  requireValue(SAFE_PART.test(String(rev || '')), 'Invalid chapter revision.');
+  return `public/free/${chapterId}-${rev}.pdf`;
+}
+
 export function createChapterStorage(bucket, now = Date.now) {
   const prefix = 'https://storage.googleapis.com/' + bucket.name + '/';
   const pathFor = address => typeof address === 'string' && address.startsWith(prefix) ? address.slice(prefix.length) : '';
   const ownsPdf = address => /^chapters\/[a-f0-9-]{36}\.pdf$/.test(pathFor(address));
+  const freePdfUrl = (chapterId, rev) => prefix + freePdfObjectPath(chapterId, rev);
   return {
     ownsPdf,
+    freePdfUrl,
     configured: true,
     async uploadPdf(base64) {
       requireValue(typeof base64 === 'string' && base64.length <= 14000000 &&
@@ -21,6 +31,37 @@ export function createChapterStorage(bucket, now = Date.now) {
         preconditionOpts: { ifGenerationMatch: 0 },
       });
       return { pdfUrl: prefix + path };
+    },
+    async publishFreeChapterPdf({ chapterId, rev, sourcePdfUrl }) {
+      const sourcePath = pathFor(sourcePdfUrl);
+      requireValue(/^chapters\/[a-f0-9-]{36}\.pdf$/.test(sourcePath), 'This chapter PDF is unavailable.', 404);
+      const targetPath = freePdfObjectPath(chapterId, rev);
+      const [bytes] = await bucket.file(sourcePath).download();
+      await bucket.file(targetPath).save(bytes, {
+        resumable: false,
+        metadata: {
+          contentType: 'application/pdf',
+          cacheControl: 'public, max-age=31536000, immutable',
+        },
+      });
+      return {
+        path: targetPath,
+        url: prefix + targetPath,
+        cacheControl: 'public, max-age=31536000, immutable',
+      };
+    },
+    async removeFreeChapterPdfs(chapterId, { keepPath = null } = {}) {
+      requireValue(SAFE_PART.test(String(chapterId || '')), 'Invalid chapter identifier.');
+      if (typeof bucket.getFiles !== 'function') return 0;
+      const [files] = await bucket.getFiles({ prefix: `public/free/${chapterId}-` });
+      let removed = 0;
+      for (const file of files || []) {
+        if (!file?.name?.endsWith('.pdf')) continue;
+        if (keepPath && file.name === keepPath) continue;
+        await file.delete({ ignoreNotFound: true }).catch(() => {});
+        removed += 1;
+      }
+      return removed;
     },
     async signMedia(address, accessExpiry) {
       const path = pathFor(address);

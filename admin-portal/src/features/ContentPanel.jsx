@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import { Eye, FileText, Megaphone, ScrollText } from 'lucide-react';
 import { Badge, Field, Loading, json } from '../components/UiPrimitives';
 import { dateLabel } from '../model.mjs';
@@ -10,11 +10,13 @@ const TABS = [
 ];
 
 const SECTION_LABELS = {
-  home: 'Home',
+  home: 'Hero (title & text)',
+  about: 'Learn bullets',
+  educator: 'Educator',
   faq: 'FAQ',
-  about: 'About',
   contact: 'Contact',
-  config: 'Config',
+  banner: 'Home banner',
+  config: 'Pricing & config',
 };
 
 const LEGAL_LABELS = {
@@ -41,7 +43,7 @@ export default function ContentPanel({ request, run, pending }) {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
 
-  const loadAll = async () => {
+  const loadAll = useCallback(async () => {
     setLoading(true);
     setError('');
     try {
@@ -58,9 +60,9 @@ export default function ContentPanel({ request, run, pending }) {
     } finally {
       setLoading(false);
     }
-  };
+  }, [request]);
 
-  useEffect(() => { loadAll(); }, []);
+  useEffect(() => { loadAll(); }, [loadAll]);
 
   useEffect(() => {
     setPreview(false);

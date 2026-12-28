@@ -15,7 +15,7 @@ export function plainText(value, label, max = 5000, required = true) {
   requireValue(!/[<>]/.test(result), `${label} must be plain text without HTML.`);
   return result;
 }
-export const APP_CONTENT_KEYS = ['home', 'faq', 'about', 'contact', 'config'];
+export const APP_CONTENT_KEYS = ['home', 'faq', 'about', 'educator', 'contact', 'banner', 'config'];
 export const LEGAL_DOC_TYPES = ['terms', 'privacy', 'disclaimer', 'refund'];
 export function id(value) {
   requireValue(typeof value === 'string' && /^[a-zA-Z0-9_-]{1,128}$/.test(value), 'Invalid record identifier.');
@@ -68,52 +68,6 @@ export function courseInput(input) {
     duration: `${modules.length} lesson${modules.length === 1 ? '' : 's'}` };
 }
 export function assertRole(staff, ownerOnly = false) {
-  requireValue(staff && ['owner', 'admin'].includes(staff.role) && staff.active !== false, 'This account has no portal access.', 403);
+  requireValue(staff && ['owner', 'viewer'].includes(staff.role) && staff.active !== false, 'This account has no portal access.', 403);
   requireValue(!ownerOnly || staff.role === 'owner', 'Only the owner can perform this action.', 403);
-}
-
-export const BANNED_WORDS = ['bitch', 'fuck', 'sex', 'pimp', 'whore', 'bdsm', 'porn', 'pornography', 'piss', 'ass', 'shit', 'rape', 'chutiya', 'chod', 'chud', 'gaand', 'bhosdi', 'kutta', 'randi'];
-
-const norm = s =>
-  s
-    .normalize('NFKD')
-    .toLowerCase()
-    .replace(/[\u200b-\u200d\ufeff\u0300-\u036f]/g, '')
-    .replace(/0/g, 'o')
-    .replace(/[1!]/g, 'i')
-    .replace(/\$/g, 's')
-    .replace(/@/g, 'a');
-
-export function isReservedDisplayName(name) {
-  if (typeof name !== 'string') return false;
-  const normalized = norm(name);
-  const squashed = normalized.replace(/[^a-z]/g, '');
-  return (
-    /orangeel[ie]x[ie]rs/.test(squashed) ||
-    squashed.includes('moderator') ||
-    /(^|[^a-z])admin(istrator)?([^a-z]|$)/.test(normalized)
-  );
-}
-
-export function isBannedText(value) {
-  return typeof value === 'string' && value.toLowerCase().split(/[^a-z]+/).some(word => BANNED_WORDS.includes(word));
-}
-
-export function validateDisplayName(value) {
-  const name = text(value, 'Display name', 60);
-  requireValue(name.length >= 2, 'Display name must contain 2–60 characters.');
-  requireValue(!/[#@]/.test(name), 'Display name cannot contain # or @.');
-  requireValue(!isBannedText(name), 'Please choose a respectful display name.');
-  requireValue(!isReservedDisplayName(name), 'This display name is reserved.');
-  return name;
-}
-
-export function userTagForUid(uid) {
-  if (typeof uid !== 'string' || !uid) return '0000';
-  let hash = 2166136261;
-  for (let i = 0; i < uid.length; i += 1) {
-    hash ^= uid.charCodeAt(i);
-    hash = Math.imul(hash, 16777619) >>> 0;
-  }
-  return hash.toString(36).padStart(4, '0').slice(-4).toLowerCase();
 }

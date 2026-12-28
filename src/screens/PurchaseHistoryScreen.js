@@ -7,22 +7,25 @@ import { formatPrice } from '../domain/learning.mjs';
 import { colors } from '../theme/colors';
 
 export default function PurchaseHistoryScreen({ navigation }) {
-  const [items, setItems] = useState([]), [loading, setLoading] = useState(true), [error, setError] = useState(''), [next, setNext] = useState(null), [version, setVersion] = useState(0);
-  const active = useRef(0), busy = useRef(false);
-  const load = async (append = false, generation = active.current) => {
+  const [items, setItems] = useState([]), [loading, setLoading] = useState(true), [error, setError] = useState(''), [next, setNext] = useState(null);
+  const active = useRef(0), busy = useRef(false), nextRef = useRef(null);
+  nextRef.current = next;
+  const load = useCallback(async (append = false, generation = active.current) => {
     if (busy.current) return; busy.current = true; setLoading(true); setError('');
     try {
-      const result = await studentApi(`/purchases${append && next ? `?cursor=${encodeURIComponent(next)}` : ''}`);
+      const cursor = append ? nextRef.current : null;
+      const result = await studentApi(`/purchases${cursor ? `?cursor=${encodeURIComponent(cursor)}` : ''}`);
       if (generation !== active.current) return;
       setItems(old => (append ? [...old, ...result.items] : result.items).sort((a, b) => (b.purchasedAt || '').localeCompare(a.purchasedAt || ''))); setNext(result.next);
     } catch (e) { if (generation === active.current) setError(e.message); }
     finally { if (generation === active.current) { busy.current = false; setLoading(false); } }
-  };
-  useFocusEffect(useCallback(() => { const generation = ++active.current; busy.current = false; load(false, generation); return () => { active.current++; }; }, [version]));
+  }, []);
+  useFocusEffect(useCallback(() => { const generation = ++active.current; busy.current = false; load(false, generation); return () => { active.current++; }; }, [load]));
+  const refresh = () => { const generation = ++active.current; busy.current = false; load(false, generation); };
   return <SafeAreaView edges={['bottom', 'left', 'right']} style={styles.container}>
     <Text style={styles.subtitle}>Your subscription billing cycles and access dates.</Text>
-    {error ? <TouchableOpacity onPress={() => setVersion(v => v + 1)} style={styles.error}><Text style={styles.errorText}>{error} Tap to retry.</Text></TouchableOpacity> : null}
-    <FlatList data={items} keyExtractor={item => item.id} contentContainerStyle={styles.list} refreshing={loading && items.length > 0} onRefresh={() => setVersion(v => v + 1)}
+    {error ? <TouchableOpacity onPress={refresh} style={styles.error}><Text style={styles.errorText}>{error} Tap to retry.</Text></TouchableOpacity> : null}
+    <FlatList data={items} keyExtractor={item => item.id} contentContainerStyle={styles.list} refreshing={loading && items.length > 0} onRefresh={refresh}
       ListEmptyComponent={loading ? <ActivityIndicator color={colors.primary}/> : <Text style={styles.empty}>No subscription charges yet. Your course access will appear here.</Text>}
       ListFooterComponent={next ? <TouchableOpacity disabled={loading} style={styles.more} onPress={() => load(true)}><Text style={styles.moreText}>{loading ? 'Loading…' : 'Load more'}</Text></TouchableOpacity> : null}
       renderItem={({ item }) => {

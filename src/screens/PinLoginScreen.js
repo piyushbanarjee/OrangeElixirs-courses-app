@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useCallback, useState, useEffect, useRef } from 'react';
 import { Alert, Platform, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { usePreventRemove } from '@react-navigation/native';
 import { Ionicons } from '@expo/vector-icons';
@@ -23,14 +23,17 @@ export default function PinLoginScreen({ navigation, route }) {
 
   usePreventRemove(Boolean(route.params?.resume) && !unlockedRef.current, () => {});
 
-  const completeUnlock = (uid) => {
+  const changePin = route.params?.changePin;
+  const resume = route.params?.resume;
+
+  const completeUnlock = useCallback((uid) => {
     unlockSession(uid);
     unlockedRef.current = true;
     identifyPurchases(uid).catch(() => {});
-    if (route.params?.changePin) {
+    if (changePin) {
       authorizePinChange(uid);
       navigation.replace('PinSetup');
-    } else if (route.params?.resume && navigation.canGoBack()) {
+    } else if (resume && navigation.canGoBack()) {
       navigation.goBack();
     } else {
       const pending = consumePendingNavigation();
@@ -45,7 +48,28 @@ export default function PinLoginScreen({ navigation, route }) {
         navigation.reset({ index: 0, routes: [{ name: 'Main' }] });
       }
     }
-  };
+  }, [changePin, resume, navigation]);
+
+  const triggerBiometricAuth = useCallback(async () => {
+    try {
+      const uid = auth.currentUser?.uid;
+      if (!uid) { navigation.replace('SignUp'); return; }
+      if (!await pinStore.hasPin(uid)) { navigation.replace('PinSetup'); return; }
+      const { available } = await getBiometricAvailability();
+      if (!available) return;
+
+      const result = await LocalAuthentication.authenticateAsync({
+        promptMessage: 'Sign in to Orange Elixirs',
+        fallbackLabel: 'Use PIN Passcode',
+        disableDeviceFallback: true,
+      });
+
+      if (result.success) {
+        completeUnlock(uid);
+      }
+    } catch {
+    }
+  }, [navigation, completeUnlock]);
 
   useEffect(() => {
     let active = true;
@@ -65,28 +89,7 @@ export default function PinLoginScreen({ navigation, route }) {
     };
     initBiometrics();
     return () => { active = false; };
-  }, []);
-
-  const triggerBiometricAuth = async () => {
-    try {
-      const uid = auth.currentUser?.uid;
-      if (!uid) { navigation.replace('SignUp'); return; }
-      if (!await pinStore.hasPin(uid)) { navigation.replace('PinSetup'); return; }
-      const { available } = await getBiometricAvailability();
-      if (!available) return;
-
-      const result = await LocalAuthentication.authenticateAsync({
-        promptMessage: 'Sign in to Orange Elixirs',
-        fallbackLabel: 'Use PIN Passcode',
-        disableDeviceFallback: true,
-      });
-
-      if (result.success) {
-        completeUnlock(uid);
-      }
-    } catch {
-    }
-  };
+  }, [navigation, triggerBiometricAuth]);
 
   const handleManualBiometricPress = async () => {
     try {
@@ -170,7 +173,7 @@ export default function PinLoginScreen({ navigation, route }) {
       verifyPin();
     }
     return () => { active = false; };
-  }, [pin]);
+  }, [pin, completeUnlock, navigation]);
 
   const dots = [0, 1, 2, 3];
   const numbers = [

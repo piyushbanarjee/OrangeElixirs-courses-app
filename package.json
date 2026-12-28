@@ -7,7 +7,8 @@
     "android": "expo run:android",
     "ios": "expo run:ios",
     "web": "expo start --web",
-    "test": "node --test tests/pin.test.mjs tests/accountValidation.test.mjs admin-portal/tests/*.test.mjs admin-portal/functions/tests/domain.test.mjs tests/learning.test.mjs admin-portal/functions/tests/course-access.test.mjs admin-portal/functions/tests/purchase-webhook.test.mjs admin-portal/functions/tests/chapter-storage.test.mjs admin-portal/functions/tests/public-content.test.mjs",
+    "lint": "eslint .",
+    "test": "node --test tests/pin.test.mjs tests/hooks-lint.test.mjs admin-portal/tests/*.test.mjs admin-portal/functions/tests/domain.test.mjs tests/learning.test.mjs admin-portal/functions/tests/course-access.test.mjs admin-portal/functions/tests/purchase-policy.test.mjs admin-portal/functions/tests/purchase-webhook.test.mjs admin-portal/functions/tests/chapter-storage.test.mjs admin-portal/functions/tests/public-content.test.mjs admin-portal/functions/tests/student-api-fixes.test.mjs admin-portal/functions/tests/support.test.mjs admin-portal/functions/tests/revenue.test.mjs",
     "test:security": "firebase --config admin-portal/firebase.json emulators:exec --only firestore --project demo-orangeelixers \"node --test --test-concurrency=1 tests/firestore.rules.test.mjs admin-portal/functions/tests/api.test.mjs admin-portal/functions/tests/student-api.test.mjs\"",
     "admin:dev": "npm --prefix admin-portal run dev",
     "admin:build": "npm --prefix admin-portal run build",
@@ -42,7 +43,10 @@
   "private": true,
   "devDependencies": {
     "@firebase/rules-unit-testing": "^5.0.0",
-    "firebase-tools": "^14.0.0"
+    "eslint": "^10.17.0",
+    "eslint-plugin-react-hooks": "^7.1.1",
+    "firebase-tools": "^14.0.0",
+    "globals": "^17.15.1"
   },
   "overrides": {
     "@grpc/grpc-js": "^1.13.6"

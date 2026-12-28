@@ -1,72 +1,69 @@
 # Orange Elixirs Studio
 
-Standalone owner and moderator website. The mobile app is the student experience; no administrative routes, upload credentials, or moderator controls remain in it.
+Standalone owner and viewer website. The mobile app is the learner experience; no administrative routes or upload credentials exist in it.
 
 ## What is included
 
-- Google sign-in and server-enforced access to a separate `staff` registry.
-- Owner: create/edit courses, draft/publish/archive, chapter reordering, PDFs, planned INR price and access days, tester invitations, moderator management, activity log.
-- Moderators: reports, official branded posts/replies, content removal, warnings, temporary/indefinite forum suspension and restoration.
-- Audit records identify the individual moderator behind the shared public Orange Elixirs identity.
-- Firebase Storage PDF uploads through the protected server (10 MB PDF limit).
-- Course revision checks prevent one editing session silently overwriting another. Archiving preserves purchases and learning history.
-- Reply notifications and comment counts are maintained by an idempotent Firestore trigger. The notification inbox supports read state and opening the discussion.
-- Explicit sample workspace for review; sample actions never call production APIs.
+- Google sign-in and server-enforced access to a separate `staff` registry (`owner` and read-only `viewer` roles).
+- **Overview**: student/course counts, chapter breakdown, recent production conversions.
+- **Revenue & Subscriptions**: live Firestore `count()` metrics excluding `SANDBOX` (active, expiring in 7 days, lapsed, billing issues, refunds), estimated MRR from active auto-renewing production subscriptions, RevenueCat link, per-student purchase history, and owner-only audited grant/extend and revoke actions (reason required).
+- **Course**: edit course details, draft/publish/archive, drag-and-drop chapter reordering, always-visible **Free / Paid** chapter toggle, PDF uploads (10 MB limit), public free chapter publishing (`public/free/{chapterId}-{rev}.pdf`), and tester invitations.
+- **Content**: plain-text editor for every `Home` section (hero title/text, learn bullets, educator, FAQ, contact, banner, pricing/config), announcements, and immutable versioned legal documents.
+- **Support**: unified inbox for signed-in and guest tickets, status/category filters, SLA due-date timer, threaded replies, staff-only internal notes, audit entries, and owner-configurable resolved ticket retention period.
+- **Students**, **Team access**, and **Activity log**.
+- Explicit sample workspace for UI review without calling production APIs.
 
 ## Local development
 
-Requires Node 22 and a Java runtime supported by the Firebase emulator. Android Studio's bundled Java works on the current machine.
+Requires Node 22 and a Java runtime supported by the Firebase emulator.
 
-From this folder:
-
-```powershell
+```bash
 npm ci
-npm --prefix functions ci
-Copy-Item .env.example .env.local
-npm run dev
+npm --prefix admin-portal ci
+npm --prefix admin-portal/functions ci
+cp admin-portal/.env.example admin-portal/.env.local
+npm run admin:dev
 ```
 
-For isolated local emulators set `VITE_USE_EMULATORS=true`, `VITE_FIREBASE_PROJECT_ID=demo-orangeelixers`, and use a dummy API key and app ID.
+For isolated local emulators, set `VITE_USE_EMULATORS=true` and `VITE_FIREBASE_PROJECT_ID=demo-orangeelixers`.
 
-Open **Explore sample workspace** for a working UI review without any Firebase account or hosting keys.
+Open **Explore sample workspace** to explore the portal without Firebase credentials.
 
-## Deployment: Firebase backend and hosting
+## Deployment: Firebase Hosting Target & Backend
 
 The `admin-portal/` directory is the single source of truth for `firebase.json`, `.firebaserc`, `firestore.rules`, `firestore.indexes.json`, `storage.rules`, `functions/`, and `dist/`.
 
-1. Sign into the Firebase CLI with an account authorized for the existing project.
-2. Enable Google sign-in in Firebase Auth. Add the exact portal host to Authentication -> Authorized domains.
-3. Copy `functions/.env.example` to `functions/.env.<firebase-project-id>` and configure `ADMIN_ALLOWED_ORIGINS`, product IDs, and feature flags.
-4. Initialize the owner using trusted Google Application Default Credentials or a service-account credential held outside this repository. Run inside `functions/`:
+1. Sign into the Firebase CLI and enable Google sign-in in Firebase Auth (add the portal domain to Authentication -> Authorized domains).
+2. Configure `admin-portal/functions/.env.<firebase-project-id>` from `.env.example` (set `ADMIN_ALLOWED_ORIGINS`, store product IDs, and feature flags).
+3. Bootstrap the owner account using Application Default Credentials:
 
-```powershell
-npm run bootstrap-owner -- actual-owner@gmail.com firebase-project-id
+```bash
+npm --prefix admin-portal/functions run bootstrap-owner -- actual-owner@gmail.com <firebase-project-id>
 ```
 
-5. Build and deploy from `admin-portal/` (or from the parent repo with `--config admin-portal/firebase.json`):
+4. List your Firebase Hosting sites, bind the `portal` hosting target, build the portal, and deploy:
 
-```powershell
+```bash
+npx firebase hosting:sites:list
+npx firebase --config admin-portal/firebase.json target:apply hosting portal <site-id>
 npm run admin:build
-npx firebase --config admin-portal/firebase.json deploy --only functions:admin-portal,firestore:rules,hosting
+npx firebase --config admin-portal/firebase.json deploy --only functions,firestore,storage,hosting
 ```
 
 ## Chapter Storage
 
-PDF chapters are stored privately in Firebase Storage (`chapters/<uuid>.pdf`) and delivered via short-lived V4 signed URLs.
-
-The current version deliberately does not delete media when a chapter is removed or replaced, preventing broken references while active sessions exist.
+- Paid chapters are stored privately at `chapters/<uuid>.pdf` (`private, no-store`) and delivered via short-lived V4 signed URLs.
+- Free chapters are published to `public/free/<chapterId>-<rev>.pdf` (`public, max-age=31536000, immutable`) so guests can read them without signing in.
 
 ## Tests
 
-From the parent app repository:
+From the repository root:
 
-```powershell
+```bash
+npm run lint
 npm test
+npm --prefix admin-portal test
+npm --prefix admin-portal/functions test
 npm run test:security
 npm run admin:build
-npx expo export --platform android --output-dir .expo/verification-build
 ```
-
-## Source layout
-
-`src/` is the responsive React/Vite website. `functions/` is the authenticated Express/Firebase backend. `functions/domain.mjs` holds validation, `chapter-storage.mjs` handles private Firebase Storage PDF uploads/signing, and `notifications.mjs` handles reply events.

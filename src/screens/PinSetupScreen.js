@@ -97,7 +97,7 @@ export default function PinSetupScreen({ navigation }) {
       }
     }
     return () => { active = false; clearTimeout(timer); };
-  }, [pin, step]);
+  }, [pin, step, busy, firstPin, navigation]);
 
   const finishAndOpen = (uid) => {
     finishPinChange();

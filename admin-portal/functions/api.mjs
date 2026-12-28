@@ -1,8 +1,20 @@
 import express from 'express';
 import { randomUUID } from 'node:crypto';
 import { testerEmail, testerGrantRef } from './tester-grants.mjs';
-import { normalizeChapters } from './course-access.mjs';
+import { mediaVersionForChapter, normalizeChapters } from './course-access.mjs';
 import { AppError, requireValue, text, plainText, id, courseInput, assertRole, APP_CONTENT_KEYS, LEGAL_DOC_TYPES } from './domain.mjs';
+import {
+  SUPPORT_CATEGORIES,
+  SUPPORT_DEFAULT_RETENTION_DAYS,
+  SUPPORT_STATUSES,
+  sanitizeMessage,
+  sanitizeTicketForAdmin,
+  validateInternalNote,
+  validateReplyBody,
+  validateRetentionDays,
+  validateSupportCategory,
+  validateSupportStatus,
+} from './support.mjs';
 
 export function createApi({ db, auth, storage, allowedOrigins = [], chapterCourseId, logger = console }) {
   const app = express();
@@ -214,11 +226,11 @@ export function createApi({ db, auth, storage, allowedOrigins = [], chapterCours
             : null;
           const seen = new Map(byEmail.docs.map(d => [d.id, { ...d.data(), id: d.id }]));
           if (byId?.exists) seen.set(byId.id, { ...byId.data(), id: byId.id });
-          if (seen.size === 0) {
+          if (seen.size === 0 && req.actor.role === 'owner') {
             const batch = await db.collection('users').limit(250).get();
             for (const d of batch.docs) {
               const data = d.data();
-              const searchable = req.actor.role === 'owner' ? `${data.displayName || ''} ${data.email || ''}` : `${data.displayName || ''}`;
+              const searchable = `${d.id} ${data.email || ''}`;
               if (searchable.toLowerCase().includes(q)) {
                 seen.set(d.id, { ...data, id: d.id });
                 if (seen.size >= 50) break;
@@ -258,6 +270,30 @@ export function createApi({ db, auth, storage, allowedOrigins = [], chapterCours
       modules: data.modules.map(({ id, title, pdfUrl, isFree, order }) => ({ id, title, pdfUrl, isFree, order })),
     };
   };
+  const syncFreeChapterPdfs = async (previousModules = [], nextModules = [], status = 'published') => {
+    if (typeof storage?.publishFreeChapterPdf !== 'function' && typeof storage?.removeFreeChapterPdfs !== 'function') return;
+    const isPublished = !status || status === 'published';
+    const nextById = new Map(normalizeChapters(nextModules).map(ch => [ch.id, ch]));
+    const touchedIds = new Set([...normalizeChapters(previousModules).map(ch => ch.id), ...nextById.keys()]);
+    for (const chapterId of touchedIds) {
+      const ch = nextById.get(chapterId);
+      try {
+        if (isPublished && ch?.isFree === true && ch.pdfUrl && storage?.ownsPdf?.(ch.pdfUrl)) {
+          const rev = mediaVersionForChapter(ch.pdfUrl);
+          if (rev && typeof storage.publishFreeChapterPdf === 'function') {
+            const published = await storage.publishFreeChapterPdf({ chapterId, rev, sourcePdfUrl: ch.pdfUrl });
+            if (typeof storage.removeFreeChapterPdfs === 'function') {
+              await storage.removeFreeChapterPdfs(chapterId, { keepPath: published?.path || null });
+            }
+          }
+        } else if (typeof storage?.removeFreeChapterPdfs === 'function') {
+          await storage.removeFreeChapterPdfs(chapterId);
+        }
+      } catch (error) {
+        logger.error?.('syncFreeChapterPdfs failed', { chapterId, message: error?.message || String(error) });
+      }
+    }
+  };
   app.post('/courses', route(async (req, res) => {
     const data = readCourseInput(req.body);
     const ref = chapterCourseId ? db.doc("courses/" + chapterCourseId) : db.collection('courses').doc();
@@ -266,12 +302,13 @@ export function createApi({ db, auth, storage, allowedOrigins = [], chapterCours
       if (chapterCourseId) requireValue(!(await tx.get(ref)).exists, 'The course already exists. Edit it instead.', 409);
       tx.create(ref, { ...data, revision: 1, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() });
     });
+    await syncFreeChapterPdfs([], data.modules, data.status);
     res.status(201).json({ id: ref.id });
   }));
   app.put('/courses/:id', route(async (req, res) => {
     const ref = db.doc(`courses/${id(req.params.id)}`);
     const data = readCourseInput(req.body);
-    await commit(req.actor, true, 'course.update', ref.id, async tx => {
+    const previousModules = await commit(req.actor, true, 'course.update', ref.id, async tx => {
       const current = await tx.get(ref);
       requireValue(current.exists, 'Course not found.', 404);
       requireValue((current.data().revision || 0) === req.body.expectedRevision, 'This course changed elsewhere. Reload before saving.', 409);
@@ -284,7 +321,9 @@ export function createApi({ db, auth, storage, allowedOrigins = [], chapterCours
         ];
       }
       tx.update(ref, { ...data, revision: (previous.revision || 0) + 1, updatedAt: new Date(effectiveAtMs).toISOString() });
+      return previous.modules || [];
     });
+    await syncFreeChapterPdfs(previousModules, data.modules, data.status);
     res.json({ ok: true });
   }));
   app.put('/courses/:id/chapters/reorder', route(async (req, res) => {
@@ -329,9 +368,10 @@ export function createApi({ db, auth, storage, allowedOrigins = [], chapterCours
       const modules = existingModules.map(m => (m.id === chapterId ? { ...m, isFree } : m));
       const revision = (previous.revision || 0) + 1;
       tx.update(ref, { modules, revision, updatedAt: new Date().toISOString() });
-      return { revision, modules };
+      return { revision, modules, previousModules: existingModules, status: previous.status || 'published' };
     });
-    res.json({ ok: true, ...updated });
+    await syncFreeChapterPdfs(updated.previousModules, updated.modules, updated.status);
+    res.json({ ok: true, revision: updated.revision, modules: updated.modules });
   }));
   // Archive instead of destroying courses or their purchase/progress history.
   app.delete('/courses/:id', route(async (req, res) => {
@@ -343,23 +383,165 @@ export function createApi({ db, auth, storage, allowedOrigins = [], chapterCours
     });
     res.json({ ok: true });
   }));
+  app.get('/revenue', route(async (req, res) => {
+    const nowMs = Date.now();
+    const nowIso = new Date(nowMs).toISOString();
+    const soonIso = new Date(nowMs + 7 * 86400000).toISOString();
+
+    const safeCount = async query => {
+      try {
+        const snap = await query.count().get();
+        return snap.data().count || 0;
+      } catch {
+        return 0;
+      }
+    };
+
+    const enrollments = () => db.collectionGroup('enrollments');
+    const [active, expiringSoon, lapsedExpired, lapsedPast, billingIssues, refunds, autoRenewSnap] = await Promise.all([
+      safeCount(enrollments().where('environment', '==', 'PRODUCTION').where('status', '==', 'active').where('expiresAt', '>', nowIso)),
+      safeCount(enrollments().where('environment', '==', 'PRODUCTION').where('status', '==', 'active').where('expiresAt', '>', nowIso).where('expiresAt', '<=', soonIso)),
+      safeCount(enrollments().where('environment', '==', 'PRODUCTION').where('status', '==', 'expired')),
+      safeCount(enrollments().where('environment', '==', 'PRODUCTION').where('status', '==', 'active').where('expiresAt', '<=', nowIso)),
+      safeCount(enrollments().where('environment', '==', 'PRODUCTION').where('status', '==', 'active').where('billingIssue', '==', true)),
+      safeCount(db.collection('store_transactions').where('environment', '==', 'PRODUCTION').where('status', '==', 'refunded')),
+      enrollments()
+        .where('environment', '==', 'PRODUCTION')
+        .where('status', '==', 'active')
+        .where('autoRenewing', '==', true)
+        .where('expiresAt', '>', nowIso)
+        .limit(1000)
+        .get()
+        .catch(() => ({ docs: [] })),
+    ]);
+
+    let estimatedMrrPaise = 0;
+    for (const docSnap of autoRenewSnap.docs) {
+      const data = docSnap.data() || {};
+      if (data.environment === 'SANDBOX') continue;
+      if (Number.isSafeInteger(data.pricePaise) && data.pricePaise > 0) {
+        estimatedMrrPaise += data.pricePaise;
+      }
+    }
+
+    res.json({
+      counts: {
+        active,
+        expiringSoon,
+        lapsed: lapsedExpired + lapsedPast,
+        billingIssues,
+        refunds,
+      },
+      estimatedMrrPaise,
+      mrrCurrency: 'INR',
+      revenueCatUrl: 'https://app.revenuecat.com/',
+    });
+  }));
+
+  app.get('/users/:uid/billing', route(async (req, res) => {
+    const uid = id(req.params.uid);
+    const [userSnap, enrollmentsSnap, purchasesSnap] = await Promise.all([
+      db.doc(`users/${uid}`).get(),
+      db.collection(`users/${uid}/enrollments`).limit(20).get(),
+      db.collection(`users/${uid}/purchases`).limit(50).get(),
+    ]);
+    const userData = userSnap.exists ? { ...userSnap.data(), id: uid } : { id: uid };
+    const purchases = purchasesSnap.docs
+      .map(d => ({ id: d.id, ...d.data() }))
+      .sort((a, b) => (b.purchasedAt || '').localeCompare(a.purchasedAt || ''));
+    res.json({
+      user: redactUserForActor(userData, req.actor),
+      enrollments: enrollmentsSnap.docs.map(d => ({ id: d.id, ...d.data() })),
+      purchases,
+    });
+  }));
+
+  app.post('/users/:uid/access/grant', route(async (req, res) => {
+    const uid = id(req.params.uid);
+    const targetCourseId = chapterCourseId || id(req.body?.courseId);
+    const days = req.body?.days;
+    requireValue(Number.isInteger(days) && days >= 1 && days <= 3650, 'Grant duration must be 1–3,650 days.');
+    const reason = plainText(req.body?.reason, 'Audit reason', 300, true);
+    requireValue(reason.length >= 3, 'Provide a reason for granting access.');
+    const accessRef = db.doc(`users/${uid}/enrollments/${targetCourseId}`);
+    const purchaseRef = db.collection(`users/${uid}/purchases`).doc();
+    const result = await commit(req.actor, true, 'access.grant', `${uid}:${targetCourseId}`, async tx => {
+      const existingSnap = await tx.get(accessRef);
+      const existing = existingSnap.exists ? existingSnap.data() : null;
+      const nowMs = Date.now();
+      const baseMs = existing?.status === 'active' && Date.parse(existing.expiresAt) > nowMs
+        ? Date.parse(existing.expiresAt)
+        : nowMs;
+      const expiresAt = new Date(baseMs + days * 86400000).toISOString();
+      const purchasedAt = new Date(nowMs).toISOString();
+      const purchaseRecord = {
+        courseId: targetCourseId,
+        courseTitle: existing?.courseTitle || 'Course',
+        purchasedAt,
+        expiresAt,
+        accessDays: days,
+        source: 'manual_grant',
+        status: 'completed',
+        environment: 'PRODUCTION',
+        pricePaise: 0,
+        currency: 'INR',
+        reason,
+        grantedBy: req.actor.email || req.actor.uid,
+      };
+      const enrollmentRecord = {
+        ...purchaseRecord,
+        purchaseId: purchaseRef.id,
+        status: 'active',
+        billingIssue: false,
+        autoRenewing: false,
+        autoRenew: false,
+      };
+      tx.create(purchaseRef, purchaseRecord);
+      tx.set(accessRef, enrollmentRecord);
+      return enrollmentRecord;
+    });
+    res.status(201).json({ ok: true, enrollment: result });
+  }));
+
+  app.post('/users/:uid/access/revoke', route(async (req, res) => {
+    const uid = id(req.params.uid);
+    const targetCourseId = chapterCourseId || id(req.body?.courseId);
+    const reason = plainText(req.body?.reason, 'Audit reason', 300, true);
+    requireValue(reason.length >= 3, 'Provide a reason for revoking access.');
+    const accessRef = db.doc(`users/${uid}/enrollments/${targetCourseId}`);
+    await commit(req.actor, true, 'access.revoke', `${uid}:${targetCourseId}`, async tx => {
+      const existingSnap = await tx.get(accessRef);
+      requireValue(existingSnap.exists, 'No enrollment found for this account.', 404);
+      tx.set(accessRef, {
+        status: 'revoked',
+        autoRenewing: false,
+        autoRenew: false,
+        billingIssue: false,
+        revokedAt: new Date().toISOString(),
+        revokedReason: reason,
+        revokedBy: req.actor.email || req.actor.uid,
+      }, { merge: true });
+    });
+    res.json({ ok: true });
+  }));
+
   app.post('/staff', route(async (req, res) => {
     const email = text(req.body.email, 'Google email', 254).toLowerCase();
     let target;
     try { target = await auth.getUserByEmail(email); } catch { throw new AppError(404, 'Ask this person to sign into the student app or portal with Google first.'); }
     requireValue(target.uid !== req.actor.uid, 'You cannot change your own access.');
-    await commit(req.actor, true, 'admin.grant', target.uid, async tx => {
+    await commit(req.actor, true, 'viewer.grant', target.uid, async tx => {
       const current = await tx.get(db.doc(`staff/${target.uid}`));
       requireValue(current.data()?.role !== 'owner', 'Owner access cannot be changed here.', 403);
-      tx.set(db.doc(`staff/${target.uid}`), { role: 'admin', email, displayName: target.displayName || email, active: true, grantedBy: req.actor.uid, updatedAt: new Date().toISOString() });
+      tx.set(db.doc(`staff/${target.uid}`), { role: 'viewer', email, active: true, grantedBy: req.actor.uid, updatedAt: new Date().toISOString() });
     });
     res.json({ ok: true });
   }));
   app.delete('/staff/:id', route(async (req, res) => {
     const uid = id(req.params.id); requireValue(uid !== req.actor.uid, 'You cannot remove your own access.');
-    await commit(req.actor, true, 'admin.revoke', uid, async tx => {
+    await commit(req.actor, true, 'viewer.revoke', uid, async tx => {
       const ref = db.doc(`staff/${uid}`); const current = await tx.get(ref);
-      requireValue(current.exists && current.data().role !== 'owner', 'Only admin access can be removed.', 403);
+      requireValue(current.exists && current.data().role !== 'owner', 'Only viewer access can be removed.', 403);
       tx.update(ref, { active: false, updatedAt: new Date().toISOString() });
     });
     res.json({ ok: true });
@@ -647,6 +829,159 @@ export function createApi({ db, auth, storage, allowedOrigins = [], chapterCours
   }));
 
   app.post('/media/pdf', route(async (req, res) => { assertRole(req.actor, true); res.status(201).json(await storage.uploadPdf(req.body.base64)); }));
+
+  const readSupportSettings = async () => {
+    const snap = await db.doc('support_settings/config').get();
+    const configured = snap.exists ? snap.data()?.retentionDays : null;
+    const retentionDays = Number.isInteger(configured) && configured >= 7 && configured <= 3650
+      ? configured
+      : SUPPORT_DEFAULT_RETENTION_DAYS;
+    return {
+      retentionDays,
+      updatedAt: snap.exists ? snap.data()?.updatedAt || null : null,
+      updatedBy: snap.exists ? snap.data()?.updatedBy || null : null,
+    };
+  };
+
+  app.get('/support/settings', route(async (req, res) => {
+    res.json(await readSupportSettings());
+  }));
+
+  app.put('/support/settings', route(async (req, res) => {
+    const retentionDays = validateRetentionDays(req.body?.retentionDays);
+    const ref = db.doc('support_settings/config');
+    const saved = await commit(req.actor, true, 'support.retention', 'config', async tx => {
+      const record = {
+        retentionDays,
+        updatedAt: new Date().toISOString(),
+        updatedBy: req.actor.email || req.actor.uid,
+      };
+      tx.set(ref, record);
+      return record;
+    });
+    res.json({ ok: true, ...saved });
+  }));
+
+  app.get('/support/tickets', route(async (req, res) => {
+    const statusFilter = typeof req.query.status === 'string' && req.query.status.trim() && req.query.status !== 'all'
+      ? validateSupportStatus(req.query.status)
+      : null;
+    const categoryFilter = typeof req.query.category === 'string' && req.query.category.trim() && req.query.category !== 'all'
+      ? validateSupportCategory(req.query.category)
+      : null;
+    const q = typeof req.query.q === 'string' ? req.query.q.trim().toLowerCase() : '';
+
+    let query = db.collection('support_tickets');
+    if (statusFilter) query = query.where('status', '==', statusFilter);
+    if (categoryFilter) query = query.where('category', '==', categoryFilter);
+    const [snap, settings] = await Promise.all([
+      query.limit(200).get(),
+      readSupportSettings(),
+    ]);
+    let items = snap.docs
+      .map(d => sanitizeTicketForAdmin(d.id, d.data()))
+      .sort((a, b) => (b.lastMessageAt || '').localeCompare(a.lastMessageAt || ''));
+    if (q) {
+      items = items.filter(t =>
+        [t.ticketNumber, t.subject, t.contact, t.category, t.uid].filter(Boolean).join(' ').toLowerCase().includes(q),
+      );
+    }
+    res.json({
+      items,
+      settings,
+      categories: SUPPORT_CATEGORIES,
+      statuses: SUPPORT_STATUSES,
+    });
+  }));
+
+  app.get('/support/tickets/:id', route(async (req, res) => {
+    const ticketId = id(req.params.id);
+    const ticketRef = db.doc(`support_tickets/${ticketId}`);
+    const [ticketSnap, msgSnap, notesSnap] = await Promise.all([
+      ticketRef.get(),
+      db.collection(`support_tickets/${ticketId}/messages`).orderBy('createdAt', 'asc').limit(200).get(),
+      db.collection(`support_tickets/${ticketId}/internal_notes`).orderBy('createdAt', 'asc').limit(200).get(),
+    ]);
+    requireValue(ticketSnap.exists, 'Support ticket not found.', 404);
+    res.json({
+      ticket: sanitizeTicketForAdmin(ticketId, ticketSnap.data()),
+      messages: msgSnap.docs.map(d => sanitizeMessage(d.id, d.data())),
+      notes: notesSnap.docs.map(d => ({ id: d.id, ...d.data() })),
+    });
+  }));
+
+  app.post('/support/tickets/:id/reply', route(async (req, res) => {
+    const ticketId = id(req.params.id);
+    const body = validateReplyBody(req.body?.body, req.body?.attachments);
+    const nextStatus = req.body?.status !== undefined ? validateSupportStatus(req.body.status) : 'awaiting_user';
+    const ticketRef = db.doc(`support_tickets/${ticketId}`);
+    const messageRef = db.doc(`support_tickets/${ticketId}/messages/${randomUUID()}`);
+    const saved = await commit(req.actor, false, 'support.reply', ticketId, async tx => {
+      const snap = await tx.get(ticketRef);
+      requireValue(snap.exists, 'Support ticket not found.', 404);
+      const nowIso = new Date().toISOString();
+      const messageData = {
+        sender: 'staff',
+        body,
+        actorUid: req.actor.uid,
+        actorEmail: req.actor.email || null,
+        createdAt: nowIso,
+      };
+      const patch = {
+        status: nextStatus,
+        lastMessageAt: nowIso,
+        lastMessageSender: 'staff',
+        lastStaffReplyAt: nowIso,
+        ...(nextStatus === 'resolved' ? { resolvedAt: nowIso } : { resolvedAt: null }),
+      };
+      tx.create(messageRef, messageData);
+      tx.update(ticketRef, patch);
+      return {
+        ticket: sanitizeTicketForAdmin(ticketId, { ...snap.data(), ...patch }),
+        message: sanitizeMessage(messageRef.id, messageData),
+      };
+    });
+    res.status(201).json({ ok: true, ...saved });
+  }));
+
+  app.put('/support/tickets/:id/status', route(async (req, res) => {
+    const ticketId = id(req.params.id);
+    const status = validateSupportStatus(req.body?.status);
+    const ticketRef = db.doc(`support_tickets/${ticketId}`);
+    const saved = await commit(req.actor, false, 'support.status', `${ticketId}:${status}`, async tx => {
+      const snap = await tx.get(ticketRef);
+      requireValue(snap.exists, 'Support ticket not found.', 404);
+      const nowIso = new Date().toISOString();
+      const patch = {
+        status,
+        resolvedAt: status === 'resolved' ? nowIso : null,
+      };
+      tx.update(ticketRef, patch);
+      return sanitizeTicketForAdmin(ticketId, { ...snap.data(), ...patch });
+    });
+    res.json({ ok: true, ticket: saved });
+  }));
+
+  app.post('/support/tickets/:id/notes', route(async (req, res) => {
+    const ticketId = id(req.params.id);
+    const body = validateInternalNote(req.body?.body);
+    const ticketRef = db.doc(`support_tickets/${ticketId}`);
+    const noteRef = db.doc(`support_tickets/${ticketId}/internal_notes/${randomUUID()}`);
+    const note = await commit(req.actor, false, 'support.note', ticketId, async tx => {
+      const snap = await tx.get(ticketRef);
+      requireValue(snap.exists, 'Support ticket not found.', 404);
+      const record = {
+        body,
+        actorUid: req.actor.uid,
+        actorEmail: req.actor.email || null,
+        createdAt: new Date().toISOString(),
+      };
+      tx.create(noteRef, record);
+      return { id: noteRef.id, ...record };
+    });
+    res.status(201).json({ ok: true, note });
+  }));
+
   app.use((req, res) => res.status(404).json({ error: 'This operation does not exist.' }));
   app.use((error, req, res, next) => {
     const status = error.status || (error.type === 'entity.too.large' ? 413 : 500);
